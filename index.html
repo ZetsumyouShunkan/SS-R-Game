@@ -116,8 +116,9 @@
         <!-- Skill Button (Bottom Right) -->
         <div class="absolute bottom-6 right-6 pointer-events-auto flex flex-col items-center">
             <button id="skill-btn" class="w-20 h-20 rounded-full bg-gray-800 border-4 border-gray-500 shadow-xl flex flex-col items-center justify-center transition-transform active:scale-90 relative overflow-hidden" 
-                onmousedown="handleSkillPress()" onmouseup="handleSkillRelease()" onmouseleave="handleSkillCancel()" 
-                ontouchstart="handleSkillPress(event)" ontouchend="handleSkillRelease(event)" ontouchcancel="handleSkillCancel()">
+                style="touch-action:none; user-select:none; -webkit-user-select:none;" 
+                onpointerdown="handleSkillPress(event); if (this.setPointerCapture) this.setPointerCapture(event.pointerId)" 
+                onpointerup="handleSkillRelease(event)" onpointercancel="handleSkillCancel()">
                 <div id="skill-cooldown-overlay" class="absolute bottom-0 left-0 w-full bg-black/70 transition-all duration-100" style="height: 0%;"></div>
                 <span id="skill-label" class="text-xs font-black text-outline relative z-10 px-1 text-center leading-tight">スキル</span>
                 <span id="skill-time-label" class="text-xs font-bold text-yellow-300 text-outline relative z-10 mt-1"></span>
@@ -255,6 +256,27 @@
                         </div>
                     </div>
                     <div class="mt-4 text-center py-2 bg-slate-700 hover:bg-slate-600 text-white rounded font-bold text-sm">出撃</div>
+                </div>
+
+                <!-- Weapon 9: 魔術師の手袋 -->
+                <div class="weapon-card p-5 rounded-lg flex flex-col justify-between" onclick="selectWeapon('magegloves')">
+                    <div>
+                        <h2 class="text-2xl font-black text-amber-300 mb-2">✨ 魔術師の手袋</h2>
+                        <p class="text-xs text-gray-300 mb-3">中程度の間隔で3つの門を展開し、金色の弾丸を放つ。</p>
+                        <div class="bg-black/40 p-2.5 rounded mb-2 border border-amber-500/30 text-xs">
+                            <span class="text-amber-300 font-bold">パッシブ【魔術】</span><br>
+                            <span class="text-gray-400">攻撃命中ごとに「黄金」を3秒間獲得(最大3重複)。通常攻撃時、黄金の数だけ門を追加生成。レベルアップ・ボス討伐でリセット。強化「強欲」の攻撃力低下を受けない。</span>
+                        </div>
+                        <div class="bg-black/40 p-2.5 rounded border border-yellow-500/30 text-xs">
+                            <span class="text-yellow-300 font-bold">スキル【大魔術】</span><br>
+                            <span class="text-gray-400">発動中2.4秒間、プレイヤーの周囲に無数の門を全方向へ連続展開し、金色の弾丸を射出する。クールタイム5秒。</span>
+                        </div>
+                        <div class="bg-black/40 p-2.5 rounded border border-amber-500/30 text-xs mt-2">
+                            <span class="text-amber-200 font-bold">手袋専用強化</span><br>
+                            <span class="text-gray-400">無欲／蜘蛛の糸／地獄変／羅生門／河童／マティアム・ミスラ。門の種類や攻撃性能が変化する。</span>
+                        </div>
+                    </div>
+                    <div class="mt-4 text-center py-2 bg-amber-700 hover:bg-amber-600 text-white rounded font-bold text-sm">出撃</div>
                 </div>
             </div>
         </div>
@@ -421,6 +443,7 @@ const customEntities = new CustomEntityManager(); // 独自の追撃やオブジ
 // --- 基盤システムここまで ---
 
 let isSkillHeld = false;
+let skillPointerId = null; // 長押しチャージ系スキルのポインターを追跡
 let offscreenCanvas = document.createElement('canvas');
 let offCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
 let zanyouState = { active: false, timer: 0, duration: 1.2, angle: 0 };
@@ -448,6 +471,7 @@ let particles = [];
 let slashEffects = [];
 let damageTexts = [];
 let projectiles = [];
+let magicGateSpawnQueue = [];
 let fireZones = [];
 let hazardZones = [];
 
@@ -672,6 +696,24 @@ function selectWeapon(weaponType) {
 
         skillLabel.innerText = 'アリアドネ';
         skillBtn.style.borderColor = '#cbd5e1';
+    } else if (weaponType === 'magegloves') {
+        player.stats.damage = 22;
+        player.stats.attackRate = 0.95;
+        player.stats.areaScale = 1.0;
+        player.weaponState.skillMaxCooldown = 5.0;
+        player.weaponState.magicSkillActiveDuration = 2.4;
+        player.weaponState.magicSkillActiveTimer = 0;
+        player.weaponState.magicSkillSpawnTimer = 0;
+        player.weaponState.magicSkillSpawnIndex = 0;
+        player.weaponState.magicSkillSpawnAngle = Math.random() * Math.PI * 2;
+        player.weaponState.hasMuyo = false;
+        player.weaponState.hasSpiderThread = false;
+        player.weaponState.hasJigokuhen = false;
+        player.weaponState.hasRashomon = false;
+        player.weaponState.hasKappa = false;
+        player.weaponState.hasMatiamMisra = false;
+        skillLabel.innerText = '大魔術';
+        skillBtn.style.borderColor = '#fbbf24';
     }
 
     enemies = [];
@@ -681,6 +723,7 @@ function selectWeapon(weaponType) {
     slashEffects = [];
     damageTexts = [];
     projectiles = [];
+    magicGateSpawnQueue = [];
     fireZones = [];
     hazardZones = [];
     wildHunts = [];
@@ -738,6 +781,7 @@ function togglePause() {
     const modal = document.getElementById('pause-modal');
     if (isManualPaused) {
         isSkillHeld = false;
+        skillPointerId = null;
         renderPauseMenu();
         modal.style.display = 'flex';
     } else {
@@ -756,7 +800,8 @@ function renderPauseMenu() {
         lightsword: '⚔️ 光の剣',
         sutra: '📿 空即是色',
         muramasa: '🩸 村正',
-        hagoromo: '🕸️ 麻編みの羽衣'
+        hagoromo: '🕸️ 麻編みの羽衣',
+        magegloves: '✨ 魔術師の手袋'
     };
 
     // 1. バフ・パッシブ込みの実効攻撃力・攻撃速度・攻撃範囲・被ダメージ倍率の算出
@@ -856,7 +901,7 @@ function renderPauseMenu() {
     // 汎用強化の条件付き効果
     const hasJealousy = acquiredUpgrades.some(u => u.name === '嫉妬');
     if (hasJealousy) {
-        const isRangedWeapon = ['gun', 'lightsword', 'hagoromo'].includes(player.weaponType);
+        const isRangedWeapon = ['gun', 'lightsword', 'hagoromo', 'magegloves'].includes(player.weaponType);
         addCond(
             '嫉妬 (汎用強化)',
             true,
@@ -1124,6 +1169,20 @@ function renderPauseMenu() {
                 'text-red-400'
             );
         }
+    } else if (player.weaponType === 'magegloves') {
+        const gold = getMagicGoldenStacks();
+        addCond('パッシブ【魔術】', gold > 0, `黄金 ${gold}/3`, '攻撃命中で黄金を3秒間獲得。通常攻撃時、黄金の数だけ門を追加生成', 'text-amber-300');
+        if (ws.hasMuyo) addCond('無欲', true, '常時発動', '攻撃力-10% / 攻撃速度+20% / 攻撃判定+5% / 貫通+1', 'text-amber-200');
+        if (ws.hasSpiderThread) addCond('蜘蛛の糸', true, '天の門', '通常攻撃に天の門を追加。前方直線攻撃120%・敵攻撃力-20%(3秒)', 'text-sky-200');
+        if (ws.hasJigokuhen) addCond('地獄変', true, '血の門', '通常攻撃に血の門を追加。前方扇形攻撃70%', 'text-red-300');
+        if (ws.hasRashomon) addCond('羅生門', true, '黒の門／白の門', '各60%の遠距離攻撃。反対色の門による被ダメージ+20%', 'text-slate-200');
+        if (ws.hasKappa) addCond('河童', true, '声の門', '通常攻撃に声の門を追加。遠距離攻撃110%', 'text-violet-300');
+        if (ws.hasMatiamMisra) addCond('マティアム・ミスラ', true, '常時発動', '攻撃速度-40%。専用門の生成数+1。大魔術時30%で専用門一式を追加生成', 'text-fuchsia-300');
+        const magicSkillActive = (ws.magicSkillActiveTimer || 0) > 0;
+        const magicSkillLabel = magicSkillActive
+            ? `全方向展開中 (${ws.magicSkillActiveTimer.toFixed(1)}s)`
+            : (ws.skillCooldown <= 0 ? '発動可能' : `CT中 (${ws.skillCooldown.toFixed(1)}s)`);
+        addCond('スキル【大魔術】', magicSkillActive || ws.skillCooldown <= 0, magicSkillLabel, '発動中2.4秒間、全方向に門を連続生成して金色弾を射出。クールタイム5秒', 'text-yellow-300');
     } else if (player.weaponType === 'hagoromo') {
         addCond(
             'パッシブ【ラビリンス】',
@@ -1461,12 +1520,20 @@ window.addEventListener('keyup', e => {
     }
 });
 
-// スキルボタン・Spaceキーの押下／解放ハンドラ（斬陽チャージ対応）
+// スキルボタン・Spaceキーの押下／解放ハンドラ（必要な武器のみ長押しチャージ対応）
 function handleSkillPress(e) {
     if (e && e.cancelable) e.preventDefault();
-    if (isGameOver || isGamePaused || !player) return;
-    isSkillHeld = true;
+    if (isGameOver || isGamePaused || !player || isSkillHeld) return;
     const ws = player.weaponState;
+    // 魔術師の手袋「大魔術」は長押しではなく、押した瞬間に発動する。
+    // チャージ状態に依存させず、通常のスキル発動経路へ直接渡す。
+    if (player.weaponType === 'magegloves') {
+        if (ws.skillCooldown <= 0) useSkill();
+        return;
+    }
+
+    if (e && Number.isInteger(e.pointerId)) skillPointerId = e.pointerId;
+    isSkillHeld = true;
     // 斬陽または無刀万閃チャージ条件を満たしていない場合は即座に通常スキル発動
     const canChargeZanyou = player.weaponType === 'lightsword' && ws.hasZanyou && ws.isUnsheathed && ws.skillCooldown <= 0;
     const canChargeMutou = player.weaponType === 'muramasa' && player.bossUpgrades && player.bossUpgrades.mutou && ws.skillCooldown <= 0;
@@ -1477,8 +1544,10 @@ function handleSkillPress(e) {
 
 function handleSkillRelease(e) {
     if (e && e.cancelable) e.preventDefault();
+    if (e && Number.isInteger(e.pointerId) && (skillPointerId === null || e.pointerId !== skillPointerId)) return;
     if (!isSkillHeld) return;
     isSkillHeld = false;
+    skillPointerId = null;
     if (isGameOver || isGamePaused || !player) return;
     const ws = player.weaponState;
     // 斬陽チャージ中に3秒未満で離した場合は、通常の「真・光攻」を発動する
@@ -1491,12 +1560,23 @@ function handleSkillRelease(e) {
     }
 }
 
-function handleSkillCancel() {
+function handleSkillCancel(e) {
+    if (e && Number.isInteger(e.pointerId) && (skillPointerId === null || e.pointerId !== skillPointerId)) return;
     isSkillHeld = false;
-    if (player) {
+    skillPointerId = null;
+    if (player && player.weaponType !== 'magegloves') {
         player.weaponState.skillHoldTimer = 0;
     }
 }
+
+// Pointer Capture非対応環境でも、ボタン外で離したときにチャージを確実に終了させる。
+// ボタン内のpointerupは先にインライン処理されるため、二重終了は起きない。
+window.addEventListener('pointerup', e => {
+    if (isSkillHeld && skillPointerId !== null && e.pointerId === skillPointerId) handleSkillRelease(e);
+});
+window.addEventListener('pointercancel', e => {
+    if (isSkillHeld && skillPointerId !== null && e.pointerId === skillPointerId) handleSkillCancel(e);
+});
 
 const jz = document.getElementById('joystick-zone');
 const jk = document.getElementById('joystick-knob');
@@ -1627,7 +1707,7 @@ function spawnThreadTrap(tx, ty, isExtra = false) {
                     this.burstTimer = 0.08;
                     this.burstCount--;
                     const tornMult = (player && player.bossUpgrades && player.bossUpgrades.tornwork) ? 3.0 : 1.0;
-                    const baseDmg = getEffectiveBaseDamage();
+                    const baseDmg = player.stats.damage;
                     const blastRadius = 85 * player.stats.areaScale;
                     triggerThreadExplosionEffect(this.x, this.y, 85, player.stats.areaScale);
 
@@ -1700,6 +1780,415 @@ function spawnThreadTrap(tx, ty, isExtra = false) {
         const randDist = 45 + Math.random() * 75;
         spawnThreadTrap(tx + Math.cos(randAng) * randDist, ty + Math.sin(randAng) * randDist, true);
     }
+}
+
+function getMagicGoldenStacks() {
+    if (!player || player.weaponType !== 'magegloves' || !player.statusManager) return 0;
+    return player.statusManager.getStacks('黄金');
+}
+
+function grantMagicGoldenOnHit() {
+    if (player && player.weaponType === 'magegloves' && player.statusManager) {
+        player.statusManager.add('黄金', 3.0, 3);
+    }
+}
+
+function createMagicGate(x, y, angle, gateType = 'gold') {
+    const gatePalettes = {
+        gold:   { edge: '#facc15', core: '#fff7ae', fill: 'rgba(120, 53, 15, 0.24)' },
+        heaven: { edge: '#7dd3fc', core: '#e0f2fe', fill: 'rgba(7, 89, 133, 0.22)' },
+        blood:  { edge: '#ef4444', core: '#fecaca', fill: 'rgba(127, 29, 29, 0.24)' },
+        black:  { edge: '#64748b', core: '#cbd5e1', fill: 'rgba(15, 23, 42, 0.38)' },
+        white:  { edge: '#f8fafc', core: '#ffffff', fill: 'rgba(148, 163, 184, 0.22)' },
+        voice:  { edge: '#a78bfa', core: '#ede9fe', fill: 'rgba(91, 33, 182, 0.22)' }
+    };
+    const palette = gatePalettes[gateType] || gatePalettes.gold;
+    const gate = {
+        x, y, angle, gateType,
+        age: 0,
+        life: 0.78,
+        maxLife: 0.78,
+        update(dt) {
+            this.age += dt;
+            this.life -= dt;
+        },
+        draw(ctx) {
+            const fadeIn = Math.min(1, this.age / 0.10);
+            const fadeOut = Math.min(1, this.life / 0.18);
+            const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+            const pulse = 1 + Math.sin(gameTime * 13 + this.angle) * 0.045;
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            ctx.globalAlpha = alpha;
+            ctx.shadowColor = palette.edge;
+            ctx.shadowBlur = 10;
+            // 小型の縦長ポータル。発光と輪郭を抑え、弾丸を視認しやすくする。
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 9 * pulse, 18 * pulse, 0, 0, Math.PI * 2);
+            ctx.fillStyle = palette.fill;
+            ctx.fill();
+            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = palette.edge;
+            ctx.stroke();
+            ctx.shadowBlur = 5;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 5.5 * pulse, 13 * pulse, 0, 0, Math.PI * 2);
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = palette.core;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 2.5 * pulse, 8.5 * pulse, 0, gameTime * 3, Math.PI * 1.6 + gameTime * 3);
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = palette.core;
+            ctx.stroke();
+            ctx.restore();
+        }
+    };
+    customEntities.add(gate);
+    for (let i = 0; i < 5; i++) {
+        const a = angle + (Math.random() - 0.5) * 1.0;
+        particles.push({
+            x: x + Math.cos(a) * 12,
+            y: y + Math.sin(a) * 12,
+            vx: Math.cos(a) * (25 + Math.random() * 25),
+            vy: Math.sin(a) * (25 + Math.random() * 25),
+            life: 0.22 + Math.random() * 0.12,
+            maxLife: 0.34,
+            color: i % 2 === 0 ? palette.core : palette.edge,
+            size: 2 + Math.random() * 2
+        });
+    }
+}
+
+const MAGIC_GATE_SPAWN_INTERVAL = 0.025; // 25ms: 門をほぼ連続して出現させる
+
+function getMagicGateCrossBonus(target, gateType) {
+    if (!target) return 1.0;
+    if (gateType === 'black' && target.magicGateWhiteMark) return 1.2;
+    if (gateType === 'white' && target.magicGateBlackMark) return 1.2;
+    return 1.0;
+}
+
+function markMagicGateHit(target, gateType) {
+    if (!target) return;
+    if (gateType === 'black') target.magicGateBlackMark = true;
+    if (gateType === 'white') target.magicGateWhiteMark = true;
+}
+
+function applyMagicGateDirectHit(target, damageRate, gateType = 'gold') {
+    if (!player || !target || target.hp <= 0) return 0;
+    const isCrit = Math.random() < player.stats.critRate;
+    let damage = player.stats.damage * damageRate * calculateDamageMult(target, false);
+    damage *= getMagicGateCrossBonus(target, gateType);
+    damage *= isCrit ? getEffectiveCritDamage() : player.stats.nonCritDamageMult;
+    target.hp -= damage;
+    markMagicGateHit(target, gateType);
+    grantMagicGoldenOnHit();
+    checkSkadiIcicle(target);
+    spawnDamageText(target.x, target.y - 10, Math.floor(damage), isCrit, gateType === 'blood' ? '#f87171' : gateType === 'heaven' ? '#7dd3fc' : '#facc15');
+    return damage;
+}
+
+function performMagicGateHeavenBeam(gate) {
+    const length = 560 * player.stats.areaScale;
+    const width = 22 * player.stats.areaScale;
+    const endX = gate.x + Math.cos(gate.angle) * length;
+    const endY = gate.y + Math.sin(gate.angle) * length;
+    slashEffects.push({ isLine: true, isMagicGateBeam: true, x1: gate.x, y1: gate.y, x2: endX, y2: endY, color: '#7dd3fc', life: 0.28, maxLife: 0.28 });
+    enemies.forEach(enemy => {
+        if (enemy.isEnemyProj || enemy.hp <= 0) return;
+        if (distToSegment(enemy.x, enemy.y, gate.x, gate.y, endX, endY) <= enemy.radius + width) {
+            applyMagicGateDirectHit(enemy, 1.2, 'heaven');
+            // 非重複デバフ。再命中時は倍率を重ねず、持続時間だけ3秒に戻す。
+            enemy.magicGateAttackDownTimer = 3.0;
+            spawnDamageText(enemy.x, enemy.y - 30, '攻撃力-20%', false, '#7dd3fc');
+        }
+    });
+}
+
+function performMagicGateBloodFan(gate) {
+    const range = 255 * player.stats.areaScale;
+    const halfAngle = Math.PI / 4.5;
+    slashEffects.push({ isMagicGateFan: true, x: gate.x, y: gate.y, angle: gate.angle, radius: range, halfAngle, color: 'rgba(239, 68, 68, 0.34)', edgeColor: '#fca5a5', life: 0.28, maxLife: 0.28 });
+    enemies.forEach(enemy => {
+        if (enemy.isEnemyProj || enemy.hp <= 0) return;
+        const dx = enemy.x - gate.x;
+        const dy = enemy.y - gate.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance > range + enemy.radius) return;
+        let diff = Math.atan2(dy, dx) - gate.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const forwardDistance = dx * Math.cos(gate.angle) + dy * Math.sin(gate.angle);
+        // 扇形の後方には当たらない。門の至近距離だけは敵の当たり半径分を許容する。
+        if (forwardDistance >= -enemy.radius && Math.abs(diff) <= halfAngle) {
+            applyMagicGateDirectHit(enemy, 0.7, 'blood');
+        }
+    });
+}
+
+function fireMagicGate(gate) {
+    if (!player || player.weaponType !== 'magegloves') return;
+
+    // gate.angleを「門の正面＝攻撃方向」として統一する。
+    const gateType = gate.gateType || 'gold';
+    const emissionAngle = gate.angle;
+    createMagicGate(gate.x, gate.y, emissionAngle, gateType);
+
+    if (gateType === 'heaven') {
+        performMagicGateHeavenBeam(gate);
+        return;
+    }
+    if (gateType === 'blood') {
+        performMagicGateBloodFan(gate);
+        return;
+    }
+
+    const configs = {
+        gold:  { damageRate: 1.0, color: '#facc15', speed: 470, radius: 7 },
+        black: { damageRate: 0.6, color: '#334155', speed: 440, radius: 8 },
+        white: { damageRate: 0.6, color: '#f8fafc', speed: 440, radius: 8 },
+        voice: { damageRate: 1.1, color: '#a78bfa', speed: 510, radius: 8 }
+    };
+    const config = configs[gateType] || configs.gold;
+    projectiles.push({
+        x: gate.x + Math.cos(emissionAngle) * 5,
+        y: gate.y + Math.sin(emissionAngle) * 5,
+        vx: Math.cos(emissionAngle) * config.speed,
+        vy: Math.sin(emissionAngle) * config.speed,
+        radius: config.radius * player.stats.areaScale,
+        damage: player.stats.damage * config.damageRate,
+        color: config.color,
+        life: 2.2,
+        pierce: 1 + player.stats.pierceBonus,
+        hitEnemies: new Set(),
+        isMagicGoldProj: gateType === 'gold',
+        isMagicGateUpgradeProj: gateType !== 'gold',
+        magicGateType: gateType
+    });
+}
+
+const MAGIC_SKILL_ACTIVE_DURATION = 2.4;
+const MAGIC_SKILL_SPAWN_INTERVAL = 0.05; // 約20門/秒。約2.4秒で全方向へ連続展開
+const MAGIC_SKILL_GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+function spawnMagicGloveSkillGate() {
+    if (!player || player.weaponType !== 'magegloves') return;
+    const ws = player.weaponState;
+    // 黄金角で配置方向を進めることで、ランダムな偏りを抑えて全周へ均等に展開する。
+    const angle = ws.magicSkillSpawnAngle + ws.magicSkillSpawnIndex * MAGIC_SKILL_GOLDEN_ANGLE;
+    ws.magicSkillSpawnIndex++;
+    const distance = 62 + Math.random() * 34;
+    const gate = {
+        x: player.x + Math.cos(angle) * distance,
+        y: player.y + Math.sin(angle) * distance,
+        angle
+    };
+    fireMagicGate(gate);
+}
+
+function startMagicGloveSkill() {
+    if (!player || player.weaponType !== 'magegloves') return false;
+    const ws = player.weaponState;
+    ws.magicSkillActiveDuration = MAGIC_SKILL_ACTIVE_DURATION;
+    ws.magicSkillActiveTimer = MAGIC_SKILL_ACTIVE_DURATION;
+    ws.magicSkillSpawnTimer = MAGIC_SKILL_SPAWN_INTERVAL;
+    ws.magicSkillSpawnIndex = 0;
+    ws.magicSkillSpawnAngle = Math.random() * Math.PI * 2;
+
+    // 発動した瞬間に最初の門を出し、その後は50ms間隔で連続生成。
+    spawnMagicGloveSkillGate();
+    if (ws.hasMatiamMisra && Math.random() < 0.30) {
+        const bonusGates = createMagicGloveUpgradeGateEntries(null, [], true);
+        if (bonusGates.length > 0) {
+            queueMagicGateEntries(bonusGates);
+            spawnDamageText(player.x, player.y - 62, 'マティアム・ミスラ：追加門!!', true, '#e879f9');
+        }
+    }
+    spawnDamageText(player.x, player.y - 38, '大魔術・全方位展開!!', true, '#facc15');
+    slashEffects.push({
+        x: player.x, y: player.y, radius: 105 * player.stats.areaScale,
+        startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true,
+        life: 0.28, maxLife: 0.28, color: 'rgba(250, 204, 21, 0.38)'
+    });
+    for (let i = 0; i < 24; i++) {
+        const a = (Math.PI * 2 * i / 24) + ws.magicSkillSpawnAngle;
+        particles.push({
+            x: player.x, y: player.y,
+            vx: Math.cos(a) * (85 + Math.random() * 45),
+            vy: Math.sin(a) * (85 + Math.random() * 45),
+            life: 0.28, maxLife: 0.28,
+            color: i % 2 === 0 ? '#fff7ae' : '#facc15', size: 2.5
+        });
+    }
+    return true;
+}
+
+function updateMagicGloveSkill(dt) {
+    if (!player || player.weaponType !== 'magegloves') return;
+    const ws = player.weaponState;
+    if ((ws.magicSkillActiveTimer || 0) <= 0) return;
+
+    ws.magicSkillActiveTimer = Math.max(0, ws.magicSkillActiveTimer - dt);
+    ws.magicSkillSpawnTimer = (ws.magicSkillSpawnTimer || 0) - dt;
+    while (ws.magicSkillActiveTimer > 0 && ws.magicSkillSpawnTimer <= 0) {
+        spawnMagicGloveSkillGate();
+        ws.magicSkillSpawnTimer += MAGIC_SKILL_SPAWN_INTERVAL;
+    }
+    if (ws.magicSkillActiveTimer <= 0) {
+        ws.magicSkillActiveTimer = 0;
+        spawnDamageText(player.x, player.y - 36, `大魔術：${ws.magicSkillSpawnIndex}門展開`, true, '#facc15');
+    }
+}
+
+function updateMagicGateSpawnQueue() {
+    // spawnAt順に処理し、各門の生成と同時に弾を発射する。
+    while (magicGateSpawnQueue.length > 0 && magicGateSpawnQueue[0].spawnAt <= gameTime) {
+        const gate = magicGateSpawnQueue.shift();
+        fireMagicGate(gate);
+    }
+}
+
+function getMagicGloveUpgradeGateSpecs() {
+    if (!player || player.weaponType !== 'magegloves') return [];
+    const ws = player.weaponState;
+    const extra = ws.hasMatiamMisra ? 1 : 0;
+    const specs = [];
+    if (ws.hasSpiderThread) specs.push({ gateType: 'heaven', count: 1 + extra });
+    if (ws.hasJigokuhen) specs.push({ gateType: 'blood', count: 1 + extra });
+    if (ws.hasRashomon) {
+        specs.push({ gateType: 'black', count: 1 + extra });
+        specs.push({ gateType: 'white', count: 1 + extra });
+    }
+    if (ws.hasKappa) specs.push({ gateType: 'voice', count: 1 + extra });
+    return specs;
+}
+
+function createMagicGloveUpgradeGateEntries(target, usedGates = [], radialAim = false) {
+    if (!player || player.weaponType !== 'magegloves') return [];
+    const specs = getMagicGloveUpgradeGateSpecs();
+    if (!specs.length) return [];
+    const entries = [];
+    const moveAngle = Math.atan2(player.vy || 0, player.vx || 1);
+    const dirX = target ? target.x - player.x : Math.cos(moveAngle);
+    const dirY = target ? target.y - player.y : Math.sin(moveAngle);
+    const dirLength = Math.hypot(dirX, dirY) || 1;
+    const targetDirX = dirX / dirLength;
+    const targetDirY = dirY / dirLength;
+    const occupied = [...usedGates];
+
+    specs.forEach(spec => {
+        for (let i = 0; i < spec.count; i++) {
+            let position = null;
+            let orbitAngle = Math.random() * Math.PI * 2;
+            for (let attempt = 0; attempt < 48; attempt++) {
+                orbitAngle = Math.random() * Math.PI * 2;
+                const radius = 62 + Math.random() * 30;
+                const x = player.x + Math.cos(orbitAngle) * radius;
+                const y = player.y + Math.sin(orbitAngle) * radius;
+                if (target && !radialAim) {
+                    const beyondTarget = (x - target.x) * targetDirX + (y - target.y) * targetDirY;
+                    if (beyondTarget > 0) continue;
+                }
+                if (occupied.some(g => Math.hypot(g.x - x, g.y - y) < 26)) continue;
+                position = { x, y };
+                break;
+            }
+            if (!position) {
+                const fallbackAngle = target && !radialAim
+                    ? Math.atan2(targetDirY, targetDirX) + Math.PI + (Math.random() - 0.5) * Math.PI
+                    : orbitAngle;
+                const radius = 62 + Math.random() * 30;
+                position = { x: player.x + Math.cos(fallbackAngle) * radius, y: player.y + Math.sin(fallbackAngle) * radius };
+                orbitAngle = fallbackAngle;
+            }
+            const angle = radialAim
+                ? orbitAngle
+                : target
+                    ? Math.atan2(target.y - position.y, target.x - position.x)
+                    : moveAngle;
+            const entry = { ...position, angle, gateType: spec.gateType };
+            entries.push(entry);
+            occupied.push(entry);
+        }
+    });
+    return entries;
+}
+
+function queueMagicGateEntries(gates) {
+    if (!gates || gates.length === 0) return;
+    // 門の種類を問わず、生成順をランダム化して25ms間隔で展開する。
+    for (let i = gates.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [gates[i], gates[j]] = [gates[j], gates[i]];
+    }
+    let nextSpawnAt = magicGateSpawnQueue.length > 0
+        ? Math.max(gameTime, magicGateSpawnQueue[magicGateSpawnQueue.length - 1].spawnAt + MAGIC_GATE_SPAWN_INTERVAL)
+        : gameTime;
+    for (const gate of gates) {
+        magicGateSpawnQueue.push({ ...gate, spawnAt: nextSpawnAt });
+        nextSpawnAt += MAGIC_GATE_SPAWN_INTERVAL;
+    }
+    updateMagicGateSpawnQueue();
+}
+
+function performMagicGloveAttack(target) {
+    if (!player || player.weaponType !== 'magegloves') return false;
+
+    const goldenStacks = getMagicGoldenStacks();
+    const gateCount = 3 + goldenStacks;
+    const moveAngle = Math.atan2(player.vy || 0, player.vx || 1);
+    const playerToTargetX = target ? target.x - player.x : Math.cos(moveAngle);
+    const playerToTargetY = target ? target.y - player.y : Math.sin(moveAngle);
+    const targetDirLength = Math.hypot(playerToTargetX, playerToTargetY) || 1;
+    const targetDirX = playerToTargetX / targetDirLength;
+    const targetDirY = playerToTargetY / targetDirLength;
+    const gates = [];
+
+    // プレイヤー周囲のランダムな円周上に門を配置する。
+    // ターゲットから見てプレイヤーと反対側（背後）になる位置は候補から除外。
+    for (let i = 0; i < gateCount; i++) {
+        let position = null;
+        for (let attempt = 0; attempt < 48; attempt++) {
+            const orbitAngle = Math.random() * Math.PI * 2;
+            const orbitRadius = 62 + Math.random() * 30;
+            const gateX = player.x + Math.cos(orbitAngle) * orbitRadius;
+            const gateY = player.y + Math.sin(orbitAngle) * orbitRadius;
+
+            if (target) {
+                const beyondTarget = (gateX - target.x) * targetDirX + (gateY - target.y) * targetDirY;
+                if (beyondTarget > 0) continue;
+            }
+
+            // 門同士が重なりすぎないよう、可能な範囲で間隔を取る。
+            if (gates.some(g => Math.hypot(g.x - gateX, g.y - gateY) < 26)) continue;
+            position = { x: gateX, y: gateY };
+            break;
+        }
+
+        // 候補が見つからない場合も、ターゲット側の半円を避けた位置を確保する。
+        if (!position) {
+            const base = Math.atan2(playerToTargetY, playerToTargetX) + Math.PI;
+            const orbitAngle = base + (Math.random() - 0.5) * Math.PI;
+            const orbitRadius = 62 + Math.random() * 30;
+            position = {
+                x: player.x + Math.cos(orbitAngle) * orbitRadius,
+                y: player.y + Math.sin(orbitAngle) * orbitRadius
+            };
+        }
+
+        // それぞれの門の位置からターゲットを向く。ターゲット不在時は移動方向を向く。
+        const aimX = target ? target.x - position.x : targetDirX;
+        const aimY = target ? target.y - position.y : targetDirY;
+        const angle = Math.atan2(aimY, aimX);
+        gates.push({ x: position.x, y: position.y, angle });
+    }
+
+    // 専用強化を取得していれば、通常攻撃に対応した特殊門も追加する。
+    gates.push(...createMagicGloveUpgradeGateEntries(target, gates, false));
+    queueMagicGateEntries(gates);
+    return true;
 }
 
 function useSkill() {
@@ -2029,6 +2518,8 @@ function useSkill() {
             }
         });
         activated = true;
+    } else if (player.weaponType === 'magegloves') {
+        activated = startMagicGloveSkill();
     } else if (player.weaponType === 'hagoromo') {
         spawnThreadTrap(player.x, player.y);
 
@@ -2689,7 +3180,7 @@ function gainXp(amount) {
 function checkSkadiIcicle(e) {
     if (!player || !player.bossUpgrades || !player.bossUpgrades.skadi || !e || e.isEnemyProj || e.skadiHitOnce || e.hp <= 0) return;
     e.skadiHitOnce = true;
-    const icicleDmg = getEffectiveBaseDamage() * 2.0 * (player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false);
+    const icicleDmg = player.stats.damage * 2.0 * (player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false);
     e.hp -= icicleDmg;
     e.freezeTimer = Math.max(e.freezeTimer || 0, 1.0);
     spawnDamageText(e.x, e.y - 18, Math.floor(icicleDmg), true, '#38bdf8');
@@ -2752,7 +3243,7 @@ function triggerMutouSlash(target) {
         life: 0.35, maxLife: 0.35, color: '#f472b6'
     });
 
-    const slashDmg = getEffectiveBaseDamage() * 0.8 * getEffectiveCritDamage() * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
+    const slashDmg = getEffectiveBaseDamage() * 0.8 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
     
     enemyGrid.findNearby(cx, cy, halfLen + 40).forEach(e => {
         if (e.isEnemyProj || e.hp <= 0) return;
@@ -3344,6 +3835,7 @@ function createParticle(x, y, color, speedScale = 1) {
 function update(dt) {
     if (isGameOver || isGamePaused || !player) return;
     gameTime += dt;
+    updateMagicGateSpawnQueue();
 
     if (player.statusManager) player.statusManager.update(dt);
 
@@ -3358,6 +3850,7 @@ function update(dt) {
     const ws = player.weaponState;
 
     if (ws.skillCooldown > 0) ws.skillCooldown = Math.max(0, ws.skillCooldown - dt);
+    updateMagicGloveSkill(dt);
     if (ws.lightAttackTimer > 0) ws.lightAttackTimer = Math.max(0, ws.lightAttackTimer - dt);
     if (player.invulnTimer > 0) player.invulnTimer = Math.max(0, player.invulnTimer - dt);
     if (player.chillTimer > 0) player.chillTimer = Math.max(0, player.chillTimer - dt);
@@ -3400,7 +3893,7 @@ function update(dt) {
         rahatOrbitAngle += dt * 2.4;
         const orbitR = 95 * player.stats.areaScale;
         const circleR = 26 * player.stats.areaScale;
-        const rahatDmg = getEffectiveBaseDamage() * 0.5 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
+        const rahatDmg = player.stats.damage * 0.5 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
         for (let m = 0; m < 4; m++) {
             const ang = rahatOrbitAngle + (Math.PI / 2) * m;
             const mx = player.x + Math.cos(ang) * orbitR;
@@ -3712,6 +4205,7 @@ function update(dt) {
                 ws.attackTimer = 1 / effectiveRate; didAttack = true;
             } else if (player.weaponType === 'sutra') { performSutraAttack(nearest); ws.attackTimer = 1 / effectiveRate; didAttack = true; }
             else if (player.weaponType === 'muramasa') { performMeleeAttack(nearest, 'muramasa'); ws.attackTimer = 1 / effectiveRate; didAttack = true; }
+            else if (player.weaponType === 'magegloves') { performMagicGloveAttack(nearest); ws.attackTimer = 1 / effectiveRate; didAttack = true; }
             if (didAttack) {
                 player.nonAttackTimer = 0;
                 triggerMutouSlash(nearest);
@@ -3802,6 +4296,9 @@ function update(dt) {
                 }
 
                 let finalDmg = p.damage * calculateDamageMult(e, false);
+                if (p.isMagicGateUpgradeProj) {
+                    finalDmg *= getMagicGateCrossBonus(e, p.magicGateType);
+                }
                 if (p.isThreadNeedle) {
                     finalDmg = p.damage * calculateDamageMult(e, false);
                 } else {
@@ -3816,6 +4313,8 @@ function update(dt) {
                 finalDmg += extraDmg;
 
                 e.hp -= finalDmg;
+                if (p.isMagicGoldProj || p.isMagicGateUpgradeProj) grantMagicGoldenOnHit();
+                if (p.isMagicGateUpgradeProj) markMagicGateHit(e, p.magicGateType);
                 
                 if (p.isGunProj && player.weaponState.hasTachikurami && wasFullHp && e.hp <= 0) {
                     player.weaponState.shotsFired = 0;
@@ -3996,7 +4495,8 @@ function update(dt) {
                 let hitEnemy = false;
                 enemyGrid.findNearby(e.x, e.y, e.radius + 40).forEach(other => {
                     if (hitEnemy) return;
-                    if (other !== e && !other.isEnemyProj && other.hp > 0 && Math.hypot(other.x - e.x, other.y - e.y) <= other.radius + e.radius) {
+                    // 門の怨念弾は敵味方を問わず通常敵に命中するが、ボス本体には命中しない
+                    if (other !== e && other !== e.owner && !other.isBoss && !other.isEnemyProj && other.hp > 0 && Math.hypot(other.x - e.x, other.y - e.y) <= other.radius + e.radius) {
                         other.hp -= e.damage;
                         checkSkadiIcicle(other);
                         spawnDamageText(other.x, other.y - 10, Math.floor(e.damage), false, '#c084fc');
@@ -4018,6 +4518,9 @@ function update(dt) {
             continue;
         }
 
+        if ((e.magicGateAttackDownTimer || 0) > 0) {
+            e.magicGateAttackDownTimer = Math.max(0, e.magicGateAttackDownTimer - dt);
+        }
         if (e.isBoss) activeBoss = e;
         if (e.isBoss && e.isBossInvincible) {
             if (e.invincibleLockedHp !== undefined && e.hp < e.invincibleLockedHp) {
@@ -4086,6 +4589,7 @@ function update(dt) {
             }
 
             if (e.isBoss && e.bossId && player.defeatedBosses) {
+                if (player.weaponType === 'magegloves' && player.statusManager) player.statusManager.remove('黄金');
                 const isFirstBoss = player.defeatedBosses.size === 0;
                 player.defeatedBosses.add(e.bossId);
                 if (isFirstBoss) {
@@ -4634,7 +5138,7 @@ function update(dt) {
                             angle: e.gateAngle, length: 1200, width: 90,
                             x1: e.x, y1: e.y, x2: e.x + Math.cos(e.gateAngle)*1200, y2: e.y + Math.sin(e.gateAngle)*1200,
                             color: 'rgba(126, 34, 206, 0.25)', borderColor: '#a855f7', showArrow: false,
-                            life: 1.8 + 0.7 + 1.6, maxLife: 1.8 + 0.7 + 1.6
+                            life: 1.8 + 0.7 + 1.6 + 0.35, maxLife: 1.8 + 0.7 + 1.6 + 0.35
                         };
                         hazardZones.push(hz); e.gateHazard = hz;
                     }
@@ -4655,11 +5159,20 @@ function update(dt) {
                     if (e.stateTimer <= 0) { e.actionState = 'necro_gate_fire'; e.stateTimer = 1.6; spawnDamageText(e.x, e.y - 50, '開門!!', true, '#c084fc'); e.gateFireTimer = 0; }
                 } else if (e.actionState === 'necro_gate_fire') {
                     skipDefaultMove = true; e.stateTimer -= dt; e.gateFireTimer -= dt;
-                    const gateX = e.x + Math.cos(e.gateAngle)*45, gateY = e.y + Math.sin(e.gateAngle)*45;
+                    // 門はボスの外縁に開き、弾は開口部の先端から発射する
+                    const gateOffset = e.radius + 8;
+                    const gateX = e.x + Math.cos(e.gateAngle) * gateOffset, gateY = e.y + Math.sin(e.gateAngle) * gateOffset;
                     slashEffects.push({ x: gateX, y: gateY, radius: 45 + Math.random()*10, startAngle: 0, endAngle: Math.PI*2, isFullCircle: true, life: 0.1, maxLife: 0.1, color: 'rgba(59, 7, 100, 0.8)' });
                     if (e.gateFireTimer <= 0) {
-                        e.gateFireTimer = 0.08; const spread = (Math.random() - 0.5) * 0.4; const fireAng = e.gateAngle + spread;
-                        enemies.push({ x: gateX, y: gateY, vx: Math.cos(fireAng)*450, vy: Math.sin(fireAng)*450, radius: 14 + Math.random()*6, damage: e.damage * 0.8, life: 2.5, projColor: '#a855f7', isEnemyProj: true, owner: e, isGrudgeProj: true });
+                        e.gateFireTimer = 0.08;
+                        // 門の開口部を明確に表示し、射出位置と視覚的に一致させる
+                        slashEffects.push({ x: gateX, y: gateY, radius: 48, startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true, life: 0.12, maxLife: 0.12, color: 'rgba(126, 34, 206, 0.72)' });
+                        slashEffects.push({ x: gateX, y: gateY, radius: 30, startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true, life: 0.12, maxLife: 0.12, color: 'rgba(30, 10, 55, 0.9)' });
+                        const spread = (Math.random() - 0.5) * 0.4; const fireAng = e.gateAngle + spread;
+                        const projRadius = 14 + Math.random() * 6;
+                        const projX = gateX + Math.cos(fireAng) * (projRadius + 3);
+                        const projY = gateY + Math.sin(fireAng) * (projRadius + 3);
+                        enemies.push({ x: projX, y: projY, vx: Math.cos(fireAng)*450, vy: Math.sin(fireAng)*450, radius: projRadius, damage: e.damage * 0.8, life: 2.5, projColor: '#a855f7', isEnemyProj: true, owner: e, isGrudgeProj: true });
                     }
                     if (e.gateHazard) {
                         e.gateHazard.x1 = e.x; e.gateHazard.y1 = e.y;
@@ -5061,11 +5574,11 @@ function update(dt) {
                     const projColor = e.enemyType === 'archer' ? '#86efac' : '#67e8f9';
                     
                     if (e.enemyType === 'archer') {
-                        enemies.push({ x: e.x, y: e.y, vx: Math.cos(ang) * projSpd, vy: Math.sin(ang) * projSpd, radius: pRadius, damage: e.damage, life: 3.0, projColor: projColor, isEnemyProj: true });
+                        enemies.push({ x: e.x, y: e.y, vx: Math.cos(ang) * projSpd, vy: Math.sin(ang) * projSpd, radius: pRadius, damage: e.damage, life: 3.0, projColor: projColor, isEnemyProj: true, owner: e });
                     } else {
                         for(let k=-1; k<=1; k++) {
                             const pAng = ang + k * 0.3;
-                            enemies.push({ x: e.x, y: e.y, vx: Math.cos(pAng) * projSpd, vy: Math.sin(pAng) * projSpd, radius: pRadius, damage: e.damage, life: 3.0, projColor: projColor, isEnemyProj: true });
+                            enemies.push({ x: e.x, y: e.y, vx: Math.cos(pAng) * projSpd, vy: Math.sin(pAng) * projSpd, radius: pRadius, damage: e.damage, life: 3.0, projColor: projColor, isEnemyProj: true, owner: e });
                         }
                     }
                 }
@@ -5290,7 +5803,8 @@ function damagePlayer(amount, attacker = null) {
     }
     
     const attackerMult = (attacker && attacker.atkDebuffMult) ? attacker.atkDebuffMult : 1.0;
-    const finalDamage = Math.ceil(amount * attackerMult * mult);
+    const magicGateAtkDownMult = attacker && (attacker.magicGateAttackDownTimer || 0) > 0 ? 0.8 : 1.0;
+    const finalDamage = Math.ceil(amount * attackerMult * magicGateAtkDownMult * mult);
     player.hp -= finalDamage;
     spawnDamageText(player.x, player.y - 20, finalDamage, false, '#fca5a5');
     
@@ -5346,9 +5860,18 @@ function updateHUD() {
             passiveEl.innerText = `残糸: ${ws.maxShots - ws.shotsFired}/${ws.maxShots}`; passiveEl.style.color = '#cbd5e1';
         }
     }
+    else if (player.weaponType === 'magegloves') {
+        const golden = player.statusManager ? player.statusManager.getStacks('黄金') : 0;
+        passiveEl.innerText = `魔術・黄金: ${golden}/3`;
+        passiveEl.style.color = golden >= 3 ? '#facc15' : '#fbbf24';
+    }
 
     const cdOverlay = document.getElementById('skill-cooldown-overlay'), cdTimeLabel = document.getElementById('skill-time-label');
-    if (ws.skillCooldown > 0) { cdOverlay.style.height = `${(ws.skillCooldown / ws.skillMaxCooldown) * 100}%`; cdTimeLabel.innerText = `${ws.skillCooldown.toFixed(1)}s`; }
+    if (player.weaponType === 'magegloves' && (ws.magicSkillActiveTimer || 0) > 0) {
+        const activeRatio = ws.magicSkillActiveTimer / (ws.magicSkillActiveDuration || MAGIC_SKILL_ACTIVE_DURATION);
+        cdOverlay.style.height = `${Math.max(0, Math.min(100, activeRatio * 100))}%`;
+        cdTimeLabel.innerText = `展開 ${ws.magicSkillActiveTimer.toFixed(1)}s`;
+    } else if (ws.skillCooldown > 0) { cdOverlay.style.height = `${(ws.skillCooldown / ws.skillMaxCooldown) * 100}%`; cdTimeLabel.innerText = `${ws.skillCooldown.toFixed(1)}s`; }
     else { cdOverlay.style.height = '0%'; cdTimeLabel.innerText = 'READY'; }
 }
 
@@ -5907,6 +6430,19 @@ function draw() {
             ctx.lineCap = 'round';
             ctx.stroke();
         }
+        if (player.weaponType === 'magegloves' && (player.weaponState.magicSkillActiveTimer || 0) > 0) {
+            const skillState = player.weaponState;
+            const activeProg = 1 - skillState.magicSkillActiveTimer / (skillState.magicSkillActiveDuration || MAGIC_SKILL_ACTIVE_DURATION);
+            ctx.beginPath();
+            ctx.arc(player.x, player.y, player.radius + 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * activeProg);
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            ctx.shadowColor = '#facc15';
+            ctx.shadowBlur = 8;
+            ctx.stroke();
+            ctx.shadowBlur = 0;
+        }
         ctx.beginPath(); ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2); ctx.fillStyle = pColor; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff'; ctx.stroke();
         const dirAng = Math.atan2(player.vy, player.vx); ctx.beginPath(); ctx.arc(player.x + Math.cos(dirAng) * (player.radius * 0.55), player.y + Math.sin(dirAng) * (player.radius * 0.55), 4, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
         
@@ -5947,7 +6483,25 @@ function draw() {
     }
 
     projectiles.forEach(p => {
-        if (p.isSlashWave) {
+        if (p.isMagicGoldProj || p.isMagicGateUpgradeProj) {
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(Math.atan2(p.vy, p.vx));
+            ctx.shadowColor = p.color || '#facc15';
+            ctx.shadowBlur = 14;
+            ctx.beginPath();
+            ctx.moveTo(p.radius * 1.8, 0);
+            ctx.lineTo(-p.radius * 2.4, -p.radius * 0.75);
+            ctx.lineTo(-p.radius * 1.1, 0);
+            ctx.lineTo(-p.radius * 2.4, p.radius * 0.75);
+            ctx.closePath();
+            ctx.fillStyle = p.color || '#facc15';
+            ctx.fill();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = p.magicGateType === 'black' ? '#cbd5e1' : '#ffffff';
+            ctx.stroke();
+            ctx.restore();
+        } else if (p.isSlashWave) {
             ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.angle);
             const r = p.radius, arcSpan = p.isThirdCombo ? Math.PI * 0.46 : Math.PI * 0.4, innerOffset = r * (p.isThirdCombo ? 0.34 : 0.28), innerR = r * (p.isThirdCombo ? 0.78 : 0.82), streakCount = p.isThirdCombo ? 5 : 3;
             for (let st = 0; st < streakCount; st++) {
@@ -6108,7 +6662,11 @@ function draw() {
         }
         if (s.isLine) {
             ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2);
-            if (s.isBeam) {
+            if (s.isMagicGateBeam) {
+                ctx.strokeStyle = `rgba(56, 189, 248, ${Math.min(1, alpha * 0.62)})`; ctx.lineWidth = 38 * alpha; ctx.lineCap = 'round'; ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.strokeStyle = `rgba(224, 242, 254, ${alpha})`; ctx.lineWidth = 18 * alpha; ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`; ctx.lineWidth = 5 * alpha; ctx.stroke();
+            } else if (s.isBeam) {
                 ctx.strokeStyle = `rgba(16, 185, 129, ${Math.min(1, alpha * 0.85)})`; ctx.lineWidth = 24 * alpha; ctx.lineCap = 'round'; ctx.stroke();
                 ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.strokeStyle = `rgba(110, 231, 183, ${alpha})`; ctx.lineWidth = 12 * alpha; ctx.stroke();
                 ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`; ctx.lineWidth = 5 * alpha; ctx.stroke();
@@ -6130,6 +6688,23 @@ function draw() {
                     ctx.beginPath(); ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); ctx.strokeStyle = `rgba(255, 255, 255, ${alpha})`; ctx.globalAlpha = alpha; ctx.lineWidth = 2.2; ctx.stroke(); ctx.globalAlpha = 1.0;
                 }
             } else { ctx.strokeStyle = s.color || `rgba(255, 255, 255, ${alpha})`; ctx.lineWidth = 8 * alpha; ctx.lineCap = 'round'; ctx.stroke(); }
+        } else if (s.isMagicGateFan) {
+            ctx.save();
+            ctx.translate(s.x, s.y);
+            ctx.rotate(s.angle);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.arc(0, 0, s.radius, -s.halfAngle, s.halfAngle);
+            ctx.closePath();
+            ctx.fillStyle = s.color;
+            ctx.globalAlpha = alpha;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(0, 0, s.radius, -s.halfAngle, s.halfAngle);
+            ctx.strokeStyle = s.edgeColor;
+            ctx.lineWidth = 7 * alpha;
+            ctx.stroke();
+            ctx.restore();
         } else if (s.isFullCircle) {
             ctx.beginPath(); ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2); ctx.fillStyle = s.color ? s.color : `rgba(${s.isEnhanced ? '239, 68, 68' : '255, 255, 255'}, ${0.4 * alpha})`; ctx.fill();
             ctx.beginPath(); ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2); ctx.strokeStyle = s.color || `rgba(${s.isEnhanced ? '254, 240, 138' : '255, 255, 255'}, ${alpha})`; ctx.lineWidth = s.isEnhanced ? 16 : 8; ctx.stroke();
@@ -6440,6 +7015,7 @@ function draw() {
 
 function levelUp() {
     isGamePaused = true;
+    if (player.weaponType === 'magegloves' && player.statusManager) player.statusManager.remove('黄金');
     player.level++;
     player.xp -= player.maxXp;
     
@@ -6490,8 +7066,8 @@ function generateLevelUpChoices() {
         { name: '怠惰', desc: '体力最大値+50、被ダメージ量10%増加', apply: () => { player.maxHp += 50; player.hp += 50; player.stats.damageTakenMult += 0.1; }, color: 'text-blue-500' },
         { name: '暴食', desc: '回復のドロップ率+5%、攻撃力+10%', apply: () => { player.stats.healDropRateBonus += 0.05; player.stats.damage *= 1.1; }, color: 'text-orange-500' },
         { name: '傲慢', desc: '攻撃力-20%、攻撃回数+1', apply: () => { player.stats.damage *= 0.8; player.stats.projectileCount += 1; }, color: 'text-yellow-500' },
-        { name: '強欲', desc: '攻撃力-20%、経験値回収範囲+40%', apply: () => { player.stats.damage *= 0.8; player.stats.pickupRangeMult += 0.4; }, color: 'text-purple-500' },
-        { name: '嫉妬', desc: '遠距離攻撃ならダメージ+30%、近距離攻撃なら攻撃範囲+30%', apply: () => { if (['gun', 'lightsword', 'hagoromo'].includes(player.weaponType)) { player.stats.damage *= 1.3; } else { player.stats.areaScale *= 1.3; } }, color: 'text-fuchsia-500' },
+        { name: '強欲', desc: player.weaponType === 'magegloves' ? '攻撃力低下なし、経験値回収範囲+40%' : '攻撃力-20%、経験値回収範囲+40%', apply: () => { if (player.weaponType !== 'magegloves') player.stats.damage *= 0.8; player.stats.pickupRangeMult += 0.4; }, color: 'text-purple-500' },
+        { name: '嫉妬', desc: '遠距離攻撃ならダメージ+30%、近距離攻撃なら攻撃範囲+30%', apply: () => { if (['gun', 'lightsword', 'hagoromo', 'magegloves'].includes(player.weaponType)) { player.stats.damage *= 1.3; } else { player.stats.areaScale *= 1.3; } }, color: 'text-fuchsia-500' },
         { name: '呼吸', desc: '会心率+10%、会心ダメージ+30%', apply: () => { player.stats.critRate += 0.10; player.stats.critDamage += 0.30; }, color: 'text-pink-300' },
         { name: '過呼吸', desc: '会心率+15%、会心ダメージ+60%、会心でないとき与えるダメージ-20%', apply: () => { player.stats.critRate += 0.15; player.stats.critDamage += 0.60; player.stats.nonCritDamageMult -= 0.20; }, color: 'text-fuchsia-400' }
     ];
@@ -6501,7 +7077,7 @@ function generateLevelUpChoices() {
         pool.push({ name: '最適化', desc: 'ボスから獲得する経験値+30%', apply: () => { player.stats.bossXpMult += 0.30; }, color: 'text-yellow-200' });
     }
 
-    if (['gun', 'lightsword', 'hagoromo'].includes(player.weaponType)) pool.push({ name: 'スナイプ', desc: '【遠距離専用】弾の貫通数+2', apply: () => { player.stats.pierceBonus += 2; }, color: 'text-sky-400' });
+    if (['gun', 'lightsword', 'hagoromo', 'magegloves'].includes(player.weaponType)) pool.push({ name: 'スナイプ', desc: '【遠距離専用】弾の貫通数+2', apply: () => { player.stats.pierceBonus += 2; }, color: 'text-sky-400' });
 
     if (player.weaponType === 'sword') {
         const ws = player.weaponState;
@@ -6587,6 +7163,35 @@ function generateLevelUpChoices() {
         if (!ws.hasKiyoraka) pool.push({ name: '清らか', desc: '攻撃力-10%。スキルクールタイム-40%', apply: () => { ws.hasKiyoraka = true; player.stats.damage *= 0.9; player.stats.skillCooldownScale *= 0.6; ws.skillCooldown *= 0.6; }, color: 'text-blue-300', isSpecial: true });
         if (!ws.hasShirokuro) pool.push({ name: '白黒帆船', desc: 'スキル時、周囲ランダムに罠を追加。Lvが5の倍数時、所持強化を1つ削除して追加の強化を得られる。', apply: () => { ws.hasShirokuro = true; }, color: 'text-gray-400', isSpecial: true });
         if (!ws.hasTheseus) pool.push({ name: 'テセウス', desc: '通常攻撃の炸裂が範囲攻撃になる。白黒帆船の罠追加が2倍(4つ)になる。', apply: () => { ws.hasTheseus = true; }, color: 'text-yellow-200', isSpecial: true });
+    }
+
+    if (player.weaponType === 'magegloves') {
+        const ws = player.weaponState;
+        if (!ws.hasMuyo) pool.push({
+            name: '無欲', desc: '攻撃力-10%、攻撃速度+20%、攻撃判定+5%、貫通+1',
+            apply: () => { ws.hasMuyo = true; player.stats.damage *= 0.9; player.stats.attackRate *= 1.2; player.stats.areaScale *= 1.05; player.stats.pierceBonus += 1; },
+            color: 'text-amber-200', isSpecial: true
+        });
+        if (!ws.hasSpiderThread) pool.push({
+            name: '蜘蛛の糸', desc: '通常攻撃に「天の門」を1つ追加。前方へ長い直線攻撃(攻撃力120%)を放ち、命中対象の攻撃力を3秒間20%低下(重複不可)',
+            apply: () => { ws.hasSpiderThread = true; }, color: 'text-sky-200', isSpecial: true
+        });
+        if (!ws.hasJigokuhen) pool.push({
+            name: '地獄変', desc: '通常攻撃に「血の門」を1つ追加。前方へ扇形の範囲攻撃(攻撃力70%)を放つ',
+            apply: () => { ws.hasJigokuhen = true; }, color: 'text-red-300', isSpecial: true
+        });
+        if (!ws.hasRashomon) pool.push({
+            name: '羅生門', desc: '通常攻撃に「黒の門」「白の門」を1つずつ追加。各60%の遠距離攻撃。命中対象は反対色の門から受けるダメージ+20%',
+            apply: () => { ws.hasRashomon = true; }, color: 'text-slate-200', isSpecial: true
+        });
+        if (!ws.hasKappa) pool.push({
+            name: '河童', desc: '通常攻撃に「声の門」を1つ追加。遠距離攻撃(攻撃力110%)を放つ',
+            apply: () => { ws.hasKappa = true; }, color: 'text-violet-300', isSpecial: true
+        });
+        if (!ws.hasMatiamMisra) pool.push({
+            name: 'マティアム・ミスラ', desc: '攻撃速度-40%。専用強化で追加されたすべての門の生成数+1。大魔術発動時、30%の確率で所持中の専用門を追加生成',
+            apply: () => { ws.hasMatiamMisra = true; player.stats.attackRate *= 0.6; }, color: 'text-fuchsia-300', isSpecial: true
+        });
     }
 
     const choices = [];
@@ -6709,8 +7314,8 @@ function revertUpgrade(name) {
         case '怠惰': player.maxHp -= 50; player.hp = Math.min(player.hp, player.maxHp); s.damageTakenMult -= 0.1; break;
         case '暴食': s.healDropRateBonus -= 0.05; s.damage /= 1.1; break;
         case '傲慢': s.damage /= 0.8; s.projectileCount -= 1; break;
-        case '強欲': s.damage /= 0.8; s.pickupRangeMult -= 0.4; break;
-        case '嫉妬': if (['gun', 'lightsword', 'hagoromo'].includes(player.weaponType)) s.damage /= 1.3; else s.areaScale /= 1.3; break;
+        case '強欲': if (player.weaponType !== 'magegloves') s.damage /= 0.8; s.pickupRangeMult -= 0.4; break;
+        case '嫉妬': if (['gun', 'lightsword', 'hagoromo', 'magegloves'].includes(player.weaponType)) s.damage /= 1.3; else s.areaScale /= 1.3; break;
         case '呼吸': s.critRate -= 0.10; s.critDamage -= 0.30; break;
         case '過呼吸': s.critRate -= 0.15; s.critDamage -= 0.60; s.nonCritDamageMult += 0.20; break;
         case '適合': s.xpMult -= 0.20; break;

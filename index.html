@@ -559,10 +559,13 @@ function selectWeapon(weaponType) {
             lumiere: false,
             boundary: false,
             mutou: false,
-            tornwork: false
+            tornwork: false,
+            boneBrush: false
         },
         nonAttackTimer: 0,
         currentAttackChargeBonus: 0,
+        currentBoneBrushAttackCount: 0,
+        currentBoneBrushDamageMult: 1.0,
         lumiereBuffs: [],
         boundaryBuffs: []
     };
@@ -857,7 +860,7 @@ function renderPauseMenu() {
         { label: '実効攻撃力 (基礎)', val: `${Math.round(effectiveDamage * 10) / 10} (${Math.round(s.damage * 10) / 10})` },
         { label: '実効攻撃速度', val: `${effectiveRate.toFixed(2)} 回/秒` },
         { label: '実効攻撃範囲', val: `${Math.round(effectiveAreaScale * 100)}%` },
-        { label: '発射数 / 攻撃回数', val: `${s.projectileCount}` },
+        { label: '発射数 / 攻撃回数', val: `${getAttackProjectileCount()}` },
         { label: '実効移動速度', val: `${effectiveMoveSpeed} (${Math.round(s.moveSpeedScale * 100)}%)` },
         { label: '会心率', val: `${Math.round(s.critRate * 100)}%` },
         { label: '会心ダメージ', val: `${Math.round(getEffectiveCritDamage() * 100)}%` },
@@ -1183,7 +1186,17 @@ function renderPauseMenu() {
             ? `全方向展開中 (${ws.magicSkillActiveTimer.toFixed(1)}s)`
             : (ws.skillCooldown <= 0 ? '発動可能' : `CT中 (${ws.skillCooldown.toFixed(1)}s)`);
         addCond('スキル【大魔術】', magicSkillActive || ws.skillCooldown <= 0, magicSkillLabel, '発動中2.4秒間、全方向に門を連続生成して金色弾を射出。クールタイム5秒', 'text-yellow-300');
-    } else if (player.weaponType === 'hagoromo') {
+    }
+    if (player.bossUpgrades && player.bossUpgrades.boneBrush) {
+        addCond(
+            '剥ぎ取られた骨筆 (老年の餓鬼報酬)',
+            true,
+            '常時発動',
+            '攻撃力+20%。通常攻撃の攻撃数×10%をその攻撃の与ダメージに加算し、攻撃数×2HPを回復。攻撃数6以上で中距離近接追撃。強化で発生する追加攻撃をさらに1つ追加。',
+            'text-stone-200'
+        );
+    }
+    if (player.weaponType === 'hagoromo') {
         addCond(
             'パッシブ【ラビリンス】',
             true,
@@ -1686,6 +1699,7 @@ function spawnThreadTrap(tx, ty, isExtra = false) {
         radius: trapRadius,
         life: 12.0,
         maxLife: 12.0,
+        boneBrushDamageMult: getBoneBrushDamageMultiplier(),
         triggered: false,
         burstCount: 0,
         burstTimer: 0,
@@ -1715,14 +1729,14 @@ function spawnThreadTrap(tx, ty, isExtra = false) {
                         if (e.isEnemyProj || e.hp <= 0) return;
                         if (Math.hypot(e.x - this.x, e.y - this.y) <= blastRadius + e.radius) {
                             const isCrit = Math.random() < player.stats.critRate;
-                            const hitDmg = baseDmg * 0.70 * (isCrit ? getEffectiveCritDamage() : player.stats.nonCritDamageMult) * tornMult * calculateDamageMult(e, false);
+                            const hitDmg = baseDmg * 0.70 * (isCrit ? getEffectiveCritDamage() : player.stats.nonCritDamageMult) * tornMult * calculateDamageMult(e, false) * (this.boneBrushDamageMult || 1.0);
                             e.hp -= hitDmg;
                             checkSkadiIcicle(e);
                             spawnDamageText(e.x, e.y - 10, Math.floor(hitDmg), isCrit, '#e2e8f0');
 
                             if (e.guidanceMark && !this.guidanceTriggered) {
                                 this.guidanceTriggered = true;
-                                const surgeDmg = baseDmg * 4.0 * tornMult * calculateDamageMult(e, false);
+                                const surgeDmg = baseDmg * 4.0 * tornMult * calculateDamageMult(e, false) * (this.boneBrushDamageMult || 1.0);
                                 e.hp -= surgeDmg;
                                 spawnDamageText(e.x, e.y - 28, `導き収縮 ${Math.floor(surgeDmg)}`, true, '#f87171');
                                 slashEffects.push({
@@ -1776,6 +1790,11 @@ function spawnThreadTrap(tx, ty, isExtra = false) {
     customEntities.add(trap);
 
     if (!isExtra && player && player.bossUpgrades && player.bossUpgrades.tornwork) {
+        const randAng = Math.random() * Math.PI * 2;
+        const randDist = 45 + Math.random() * 75;
+        spawnThreadTrap(tx + Math.cos(randAng) * randDist, ty + Math.sin(randAng) * randDist, true);
+    }
+    if (!isExtra && hasBoneBrushReward()) {
         const randAng = Math.random() * Math.PI * 2;
         const randDist = 45 + Math.random() * 75;
         spawnThreadTrap(tx + Math.cos(randAng) * randDist, ty + Math.sin(randAng) * randDist, true);
@@ -1863,6 +1882,85 @@ function createMagicGate(x, y, angle, gateType = 'gold') {
 
 const MAGIC_GATE_SPAWN_INTERVAL = 0.025; // 25ms: 門をほぼ連続して出現させる
 
+function hasBoneBrushReward() {
+    return !!(player && player.bossUpgrades && player.bossUpgrades.boneBrush);
+}
+
+function getAttackProjectileCount() {
+    const baseCount = Math.max(1, Math.floor((player && player.stats && player.stats.projectileCount) || 1));
+    // 基本攻撃1発はそのまま。強化で増えた各発射数を骨筆がもう1発ずつ複製する。
+    return hasBoneBrushReward() ? baseCount + Math.max(0, baseCount - 1) : baseCount;
+}
+
+function getBoneBrushDamageMultiplier() {
+    return hasBoneBrushReward() && player.currentBoneBrushDamageMult
+        ? player.currentBoneBrushDamageMult
+        : 1.0;
+}
+
+function getBoneBrushNormalAttackCount(target) {
+    if (!hasBoneBrushReward() || !player) return 0;
+    const ws = player.weaponState;
+    const baseCount = getAttackProjectileCount();
+    const hasBone = true;
+    let count = baseCount;
+
+    if (player.weaponType === 'magegloves') {
+        count = 3 + getMagicGoldenStacks();
+        count += getMagicGloveUpgradeGateSpecs().reduce((sum, spec) => sum + spec.count, 0);
+    } else if (player.weaponType === 'sutra') {
+        // 空即是色は一度の攻撃で近接薙ぎ払いと貫通ビームを同数発動する。
+        count = baseCount * 2;
+    } else if (player.weaponType === 'lightsword' && ws.lightAttackTimer > 0 && ws.isUnsheathed) {
+        // 抜刀中の通常近接攻撃に付随する3方向の十字斬撃も攻撃数に含める。
+        count = baseCount + baseCount * 3 * (hasBone ? 2 : 1);
+    }
+
+    // 強化「ドレパネ流-切削」が追加する斬撃。骨筆で同じ斬撃をもう1本発生させる。
+    if (player.weaponType === 'harpe' && ws.hasDrepane) {
+        count += baseCount * (hasBone ? 2 : 1);
+    }
+    if (player.weaponType === 'harpe' && ws.hasHerald && target &&
+        Math.hypot(target.x - player.x, target.y - player.y) <= 130 * player.stats.areaScale + target.radius) {
+        const linkTargets = enemies.filter(other => other !== target && !other.isEnemyProj && other.hp > 0 &&
+            (other.dustDebuffTimer || 0) > 0 && Math.hypot(other.x - target.x, other.y - target.y) <= 230 * player.stats.areaScale);
+        count += linkTargets.length * (hasBone ? 2 : 1);
+    }
+
+    // ボス報酬「無刀」が銃・光の剣の通常攻撃に追加する斬撃。
+    if (player.bossUpgrades && player.bossUpgrades.mutou && ['gun', 'lightsword'].includes(player.weaponType)) {
+        count += hasBone ? 2 : 1;
+    }
+
+    // 汎用強化「霊丸」の追撃弾。骨筆は追加の追撃弾を1発放つ。
+    if (player.stats.reiganCount > 0) {
+        count += player.stats.reiganCount + 1;
+    }
+
+    return Math.max(1, Math.floor(count));
+}
+
+function triggerBoneBrushThresholdAttack(attackCount) {
+    if (!hasBoneBrushReward() || !player || attackCount < 6) return;
+    const radius = 235 * player.stats.areaScale;
+    const boneDamage = getEffectiveBaseDamage() * (attackCount * 0.10) * getBoneBrushDamageMultiplier();
+    slashEffects.push({
+        x: player.x, y: player.y, radius,
+        startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true,
+        life: 0.32, maxLife: 0.32, color: 'rgba(214, 198, 161, 0.34)'
+    });
+    for (const enemy of enemyGrid.findNearby(player.x, player.y, radius + 40)) {
+        if (enemy.isEnemyProj || enemy.hp <= 0) continue;
+        if (Math.hypot(enemy.x - player.x, enemy.y - player.y) <= radius + enemy.radius) {
+            const damage = boneDamage * calculateDamageMult(enemy, true);
+            enemy.hp -= damage;
+            checkSkadiIcicle(enemy);
+            spawnDamageText(enemy.x, enemy.y - 16, Math.floor(damage), false, '#d6c6a1');
+        }
+    }
+    spawnDamageText(player.x, player.y - 60, `骨筆・中距離斬撃 (${attackCount}連撃)`, true, '#d6c6a1');
+}
+
 function getMagicGateCrossBonus(target, gateType) {
     if (!target) return 1.0;
     if (gateType === 'black' && target.magicGateWhiteMark) return 1.2;
@@ -1876,16 +1974,17 @@ function markMagicGateHit(target, gateType) {
     if (gateType === 'white') target.magicGateWhiteMark = true;
 }
 
-function applyMagicGateDirectHit(target, damageRate, gateType = 'gold') {
+function applyMagicGateDirectHit(target, damageRate, gateType = 'gold', boneDamageMult = 1.0) {
     if (!player || !target || target.hp <= 0) return 0;
     const isCrit = Math.random() < player.stats.critRate;
     let damage = player.stats.damage * damageRate * calculateDamageMult(target, false);
+    damage *= boneDamageMult;
     damage *= getMagicGateCrossBonus(target, gateType);
     damage *= isCrit ? getEffectiveCritDamage() : player.stats.nonCritDamageMult;
     target.hp -= damage;
     markMagicGateHit(target, gateType);
     grantMagicGoldenOnHit();
-    checkSkadiIcicle(target);
+    checkSkadiIcicle(target, boneDamageMult);
     spawnDamageText(target.x, target.y - 10, Math.floor(damage), isCrit, gateType === 'blood' ? '#f87171' : gateType === 'heaven' ? '#7dd3fc' : '#facc15');
     return damage;
 }
@@ -1899,7 +1998,7 @@ function performMagicGateHeavenBeam(gate) {
     enemies.forEach(enemy => {
         if (enemy.isEnemyProj || enemy.hp <= 0) return;
         if (distToSegment(enemy.x, enemy.y, gate.x, gate.y, endX, endY) <= enemy.radius + width) {
-            applyMagicGateDirectHit(enemy, 1.2, 'heaven');
+            applyMagicGateDirectHit(enemy, 1.2, 'heaven', gate.boneBrushDamageMult || 1.0);
             // 非重複デバフ。再命中時は倍率を重ねず、持続時間だけ3秒に戻す。
             enemy.magicGateAttackDownTimer = 3.0;
             spawnDamageText(enemy.x, enemy.y - 30, '攻撃力-20%', false, '#7dd3fc');
@@ -1923,7 +2022,7 @@ function performMagicGateBloodFan(gate) {
         const forwardDistance = dx * Math.cos(gate.angle) + dy * Math.sin(gate.angle);
         // 扇形の後方には当たらない。門の至近距離だけは敵の当たり半径分を許容する。
         if (forwardDistance >= -enemy.radius && Math.abs(diff) <= halfAngle) {
-            applyMagicGateDirectHit(enemy, 0.7, 'blood');
+            applyMagicGateDirectHit(enemy, 0.7, 'blood', gate.boneBrushDamageMult || 1.0);
         }
     });
 }
@@ -1965,7 +2064,8 @@ function fireMagicGate(gate) {
         hitEnemies: new Set(),
         isMagicGoldProj: gateType === 'gold',
         isMagicGateUpgradeProj: gateType !== 'gold',
-        magicGateType: gateType
+        magicGateType: gateType,
+        boneBrushDamageMult: gate.boneBrushDamageMult || 1.0
     });
 }
 
@@ -2054,14 +2154,15 @@ function getMagicGloveUpgradeGateSpecs() {
     if (!player || player.weaponType !== 'magegloves') return [];
     const ws = player.weaponState;
     const extra = ws.hasMatiamMisra ? 1 : 0;
+    const boneBrushExtra = hasBoneBrushReward() ? 1 : 0;
     const specs = [];
-    if (ws.hasSpiderThread) specs.push({ gateType: 'heaven', count: 1 + extra });
-    if (ws.hasJigokuhen) specs.push({ gateType: 'blood', count: 1 + extra });
+    if (ws.hasSpiderThread) specs.push({ gateType: 'heaven', count: 1 + extra + boneBrushExtra });
+    if (ws.hasJigokuhen) specs.push({ gateType: 'blood', count: 1 + extra + boneBrushExtra });
     if (ws.hasRashomon) {
-        specs.push({ gateType: 'black', count: 1 + extra });
-        specs.push({ gateType: 'white', count: 1 + extra });
+        specs.push({ gateType: 'black', count: 1 + extra + boneBrushExtra });
+        specs.push({ gateType: 'white', count: 1 + extra + boneBrushExtra });
     }
-    if (ws.hasKappa) specs.push({ gateType: 'voice', count: 1 + extra });
+    if (ws.hasKappa) specs.push({ gateType: 'voice', count: 1 + extra + boneBrushExtra });
     return specs;
 }
 
@@ -2126,8 +2227,9 @@ function queueMagicGateEntries(gates) {
     let nextSpawnAt = magicGateSpawnQueue.length > 0
         ? Math.max(gameTime, magicGateSpawnQueue[magicGateSpawnQueue.length - 1].spawnAt + MAGIC_GATE_SPAWN_INTERVAL)
         : gameTime;
+    const attackDamageMult = getBoneBrushDamageMultiplier();
     for (const gate of gates) {
-        magicGateSpawnQueue.push({ ...gate, spawnAt: nextSpawnAt });
+        magicGateSpawnQueue.push({ ...gate, boneBrushDamageMult: attackDamageMult, spawnAt: nextSpawnAt });
         nextSpawnAt += MAGIC_GATE_SPAWN_INTERVAL;
     }
     updateMagicGateSpawnQueue();
@@ -2551,19 +2653,29 @@ function useSkill() {
 }
 
 function spawnFireZone(x, y, radius, duration, tickRate, isExtra = false) {
-    fireZones.push({ x: x, y: y, radius: radius, life: duration, tickTimer: tickRate });
+    const boneBrushDamageMult = getBoneBrushDamageMultiplier();
+    fireZones.push({ x: x, y: y, radius: radius, life: duration, tickTimer: tickRate, boneBrushDamageMult });
     if (!isExtra && player && player.bossUpgrades && player.bossUpgrades.tornwork) {
         const randAng = Math.random() * Math.PI * 2;
         const randDist = 35 + Math.random() * 65;
         fireZones.push({
             x: x + Math.cos(randAng) * randDist,
             y: y + Math.sin(randAng) * randDist,
-            radius: radius, life: duration, tickTimer: tickRate
+            radius: radius, life: duration, tickTimer: tickRate, boneBrushDamageMult
+        });
+    }
+    if (!isExtra && hasBoneBrushReward()) {
+        const randAng = Math.random() * Math.PI * 2;
+        const randDist = 35 + Math.random() * 65;
+        fireZones.push({
+            x: x + Math.cos(randAng) * randDist,
+            y: y + Math.sin(randAng) * randDist,
+            radius: radius, life: duration, tickTimer: tickRate, boneBrushDamageMult
         });
     }
 }
 
-function triggerMuramasaSlash(x, y, length, dmgMult, chainDepth) {
+function triggerMuramasaSlash(x, y, length, dmgMult, chainDepth, boneBrushDamageMult = getBoneBrushDamageMultiplier()) {
     if (!player || isGameOver) return;
     const ws = player.weaponState;
     const maxChain = ws.hasSatsui ? 3 : 4;
@@ -2599,7 +2711,7 @@ function triggerMuramasaSlash(x, y, length, dmgMult, chainDepth) {
         if (distToSegment(e.x, e.y, x1, y1, x2, y2) <= e.radius + (chainDepth >= 1 ? 18 : 14) * player.stats.areaScale) {
             const isCrit = Math.random() < player.stats.critRate;
             const critVal = isCrit ? getEffectiveCritDamage() : player.stats.nonCritDamageMult;
-            const finalDmg = baseDmg * critVal * calculateDamageMult(e, false);
+            const finalDmg = baseDmg * critVal * calculateDamageMult(e, false) * boneBrushDamageMult;
             e.hp -= finalDmg;
             checkSkadiIcicle(e);
             spawnDamageText(e.x, e.y - 12, Math.floor(finalDmg), isCrit, chainDepth >= 1 ? '#f0abfc' : '#d8b4fe');
@@ -2612,7 +2724,7 @@ function triggerMuramasaSlash(x, y, length, dmgMult, chainDepth) {
                     update(dt) {
                         this.life -= dt;
                         if (this.life <= 0 && player && !isGameOver) {
-                            triggerMuramasaSlash(targetX, targetY, 520 * player.stats.areaScale, 0.9, chainDepth + 1);
+                            triggerMuramasaSlash(targetX, targetY, 520 * player.stats.areaScale, 0.9, chainDepth + 1, boneBrushDamageMult);
                         }
                     }
                 });
@@ -2633,15 +2745,18 @@ function checkHerald(e, baseDmg, heraldedPairs) {
             if (heraldedPairs.has(pairKey)) return;
             heraldedPairs.add(pairKey);
 
-            slashEffects.push({
-                isLine: true, isThinSlash: true,
-                x1: e.x, y1: e.y, x2: other.x, y2: other.y,
-                life: 0.25, maxLife: 0.25, color: '#facc15'
-            });
-            const heraldDmg = baseDmg * 1.2 * tornMult * calculateDamageMult(other, false);
-            other.hp -= heraldDmg;
-            checkSkadiIcicle(other);
-            spawnDamageText(other.x, other.y - 14, Math.floor(heraldDmg), true, '#facc15');
+            const heraldCopies = hasBoneBrushReward() ? 2 : 1;
+            for (let copy = 0; copy < heraldCopies; copy++) {
+                slashEffects.push({
+                    isLine: true, isThinSlash: true,
+                    x1: e.x, y1: e.y + copy * 3, x2: other.x, y2: other.y + copy * 3,
+                    life: 0.25, maxLife: 0.25, color: '#facc15'
+                });
+                const heraldDmg = baseDmg * 1.2 * tornMult * calculateDamageMult(other, false) * getBoneBrushDamageMultiplier();
+                other.hp -= heraldDmg;
+                checkSkadiIcicle(other);
+                spawnDamageText(other.x, other.y - 14 - copy * 12, Math.floor(heraldDmg), true, '#facc15');
+            }
         }
     });
 }
@@ -2650,6 +2765,7 @@ function performMeleeAttack(target, type) {
     const isHarpe = (type === 'harpe');
     const isLightMelee = (type === 'lightmelee');
     const isMuramasa = (type === 'muramasa');
+    const boneBrushDamageMult = getBoneBrushDamageMultiplier();
 
     if (isMuramasa && player.weaponState.hasMeito && player.hp > 1) {
         player.hp = Math.max(1, player.hp - 1);
@@ -2680,7 +2796,7 @@ function performMeleeAttack(target, type) {
     const longRange = 280 * areaScale;
     const longArc = Math.PI * 0.28;
     const baseAngle = Math.atan2(target.y - player.y, target.x - player.x);
-    const count = player.stats.projectileCount;
+    const count = getAttackProjectileCount();
     const heraldedPairs = new Set();
 
     for (let c = 0; c < count; c++) {
@@ -2786,20 +2902,26 @@ function performMeleeAttack(target, type) {
                 const cx2 = tipX + Math.cos(perpAng) * cutHalf;
                 const cy2 = tipY + Math.sin(perpAng) * cutHalf;
                 const tornMult = (player.bossUpgrades && player.bossUpgrades.tornwork) ? 3.0 : 1.0;
-
-                slashEffects.push({
-                    isLine: true, isThinSlash: true, isDrepaneSlash: true,
-                    cx: tipX, cy: tipY, angle: perpAng,
-                    x1: cx1, y1: cy1, x2: cx2, y2: cy2,
-                    life: 0.24, maxLife: 0.24, color: '#fde047'
-                });
+                const drepCopies = hasBoneBrushReward() ? 2 : 1;
+                for (let drepCopy = 0; drepCopy < drepCopies; drepCopy++) {
+                    const drepOffset = (drepCopy - (drepCopies - 1) / 2) * 8 * areaScale;
+                    slashEffects.push({
+                        isLine: true, isThinSlash: true, isDrepaneSlash: true,
+                        cx: tipX, cy: tipY, angle: perpAng,
+                        x1: cx1 + Math.cos(angle) * drepOffset, y1: cy1 + Math.sin(angle) * drepOffset,
+                        x2: cx2 + Math.cos(angle) * drepOffset, y2: cy2 + Math.sin(angle) * drepOffset,
+                        life: 0.24, maxLife: 0.24, color: '#fde047'
+                    });
+                }
                 enemyGrid.findNearby(tipX, tipY, cutHalf + 40).forEach(e => {
                     if (!e.isEnemyProj && e.hp > 0 && distToSegment(e.x, e.y, cx1, cy1, cx2, cy2) <= e.radius + 16 * areaScale) {
-                        const drepDmg = dmg * 0.7 * tornMult * calculateDamageMult(e, false);
-                        e.hp -= drepDmg;
-                        e.dustDebuffTimer = 4.0;
-                        checkSkadiIcicle(e);
-                        spawnDamageText(e.x, e.y - 12, Math.floor(drepDmg), false, '#fde047');
+                        for (let drepCopy = 0; drepCopy < drepCopies; drepCopy++) {
+                            const drepDmg = dmg * 0.7 * tornMult * calculateDamageMult(e, false) * getBoneBrushDamageMultiplier();
+                            e.hp -= drepDmg;
+                            e.dustDebuffTimer = 4.0;
+                            checkSkadiIcicle(e);
+                            spawnDamageText(e.x, e.y - 12 - drepCopy * 12, Math.floor(drepDmg), false, '#fde047');
+                        }
                     }
                 });
             }
@@ -2808,6 +2930,7 @@ function performMeleeAttack(target, type) {
         if (isLightMelee && player.weaponState.isUnsheathed) {
             const tornMult = (player.bossUpgrades && player.bossUpgrades.tornwork) ? 3.0 : 1.0;
             const crossDirs = [angle, angle - 0.38, angle + 0.38];
+            if (hasBoneBrushReward()) crossDirs.push(...crossDirs.slice());
             crossDirs.forEach(cAng => {
                 const cx2 = player.x + Math.cos(cAng) * (340 * areaScale);
                 const cy2 = player.y + Math.sin(cAng) * (340 * areaScale);
@@ -2818,7 +2941,7 @@ function performMeleeAttack(target, type) {
                 });
                 enemyGrid.findNearby(player.x, player.y, 340 * areaScale + 40).forEach(e => {
                     if (!e.isEnemyProj && e.hp > 0 && distToSegment(e.x, e.y, player.x, player.y, cx2, cy2) <= e.radius + 14 * areaScale) {
-                        const crossDmg = (dmg / 2.4) * 1.5 * 0.4 * tornMult * calculateDamageMult(e, false);
+                        const crossDmg = (dmg / 2.4) * 1.5 * 0.4 * tornMult * calculateDamageMult(e, false) * getBoneBrushDamageMultiplier();
                         e.hp -= crossDmg;
                         checkSkadiIcicle(e);
                         spawnDamageText(e.x, e.y - 12, Math.floor(crossDmg), false, '#fef08a');
@@ -2855,21 +2978,21 @@ function performMeleeAttack(target, type) {
                         mult = 0.5 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0);
                     }
 
-                    const finalDmg = (isCrit ? applyDmg * getEffectiveCritDamage() : applyDmg * player.stats.nonCritDamageMult) * mult * calculateDamageMult(e, true);
+                    const finalDmg = (isCrit ? applyDmg * getEffectiveCritDamage() : applyDmg * player.stats.nonCritDamageMult) * mult * calculateDamageMult(e, true) * getBoneBrushDamageMultiplier();
                     e.hp -= finalDmg; checkSkadiIcicle(e); spawnDamageText(e.x, e.y - 10, Math.floor(finalDmg), isCrit);
                     if (isHarpe) { e.dustDebuffTimer = 4.0; checkGoldInSand(e); checkHerald(e, applyDmg, heraldedPairs); }
                     if (player.weaponType === 'sword' && player.weaponState.hasSurtr) e.burnTimer = 3.0;
                     if (isMuramasa) {
                         for (let t = 0; t < 3; t++) {
                             if (t === 0) {
-                                triggerMuramasaSlash(e.x, e.y, 155 * player.stats.areaScale, 0.75, 0);
+                                triggerMuramasaSlash(e.x, e.y, 155 * player.stats.areaScale, 0.75, 0, boneBrushDamageMult);
                             } else {
                                 customEntities.add({
                                     life: t * 0.04,
                                     update(dt) {
                                         this.life -= dt;
                                         if (this.life <= 0 && player && !isGameOver) {
-                                            triggerMuramasaSlash(e.x, e.y, 155 * player.stats.areaScale, 0.75, 0);
+                                            triggerMuramasaSlash(e.x, e.y, 155 * player.stats.areaScale, 0.75, 0, boneBrushDamageMult);
                                         }
                                     }
                                 });
@@ -2881,7 +3004,7 @@ function performMeleeAttack(target, type) {
                                 update(dt) {
                                     this.life -= dt;
                                     if (this.life <= 0 && player && !isGameOver) {
-                                        triggerMuramasaSlash(e.x, e.y, 520 * player.stats.areaScale, 0.9, 1);
+                                        triggerMuramasaSlash(e.x, e.y, 520 * player.stats.areaScale, 0.9, 1, boneBrushDamageMult);
                                     }
                                 }
                             });
@@ -2931,11 +3054,11 @@ function fireProjectile(target, color = '#3b82f6', isHoming = false, angleOffset
         pKiroTarget = player.weaponState.kiroTarget;
     }
 
-    projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * projSpeed, vy: Math.sin(angle) * projSpeed, radius: radius, damage: dmg, color: color, life: 2.2, pierce: pierce, hitEnemies: new Set(), isHoming: pIsHoming, target: targetEnemy, kiroTarget: pKiroTarget, isGunProj: player.weaponType === 'gun', isHagoromoProj: player.weaponType === 'hagoromo', sightExpRad: sightExpRad, sightExpDmgRate: sightExpDmgRate });
+    projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * projSpeed, vy: Math.sin(angle) * projSpeed, radius: radius, damage: dmg, color: color, life: 2.2, pierce: pierce, hitEnemies: new Set(), isHoming: pIsHoming, target: targetEnemy, kiroTarget: pKiroTarget, isGunProj: player.weaponType === 'gun', isHagoromoProj: player.weaponType === 'hagoromo', sightExpRad: sightExpRad, sightExpDmgRate: sightExpDmgRate, boneBrushDamageMult: getBoneBrushDamageMultiplier() });
 }
 
 function performLightSwordRangedAttack(target) {
-    const ws = player.weaponState, baseAngle = Math.atan2(target.y - player.y, target.x - player.x), count = player.stats.projectileCount;
+    const ws = player.weaponState, baseAngle = Math.atan2(target.y - player.y, target.x - player.x), count = getAttackProjectileCount();
     if (ws.isUnsheathed) ws.comboCount++;
     const isThirdCombo = ws.isUnsheathed && (ws.comboCount % 3 === 0);
 
@@ -2959,7 +3082,7 @@ function performLightSwordRangedAttack(target) {
             const pAng = angle + (Math.random() - 0.5) * 0.9, pSpd = 60 + Math.random() * 110;
             particles.push({ type: 'light_spark', x: player.x + Math.cos(angle) * 18, y: player.y + Math.sin(angle) * 18, vx: Math.cos(pAng) * pSpd, vy: Math.sin(pAng) * pSpd, life: 0.28 + Math.random() * 0.22, maxLife: 0.5, color: b % 2 === 0 ? '#ffffff' : '#fde047', size: (2.8 + Math.random() * 2.5) * scale });
         }
-        projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius: 24 * scale, damage: dmg, color: color, life: isThirdCombo ? 1.8 : 1.3, pierce: 999, hitEnemies: new Set(), isSlashWave: true, isUnsheathedWave: ws.isUnsheathed, isThirdCombo: isThirdCombo, angle: angle, scale: scale, baseLightDamage: player.stats.damage });
+        projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius: 24 * scale, damage: dmg, color: color, life: isThirdCombo ? 1.8 : 1.3, pierce: 999, hitEnemies: new Set(), isSlashWave: true, isUnsheathedWave: ws.isUnsheathed, isThirdCombo: isThirdCombo, angle: angle, scale: scale, baseLightDamage: player.stats.damage, boneBrushDamageMult: getBoneBrushDamageMultiplier() });
     }
 }
 
@@ -2970,7 +3093,7 @@ function performSutraAttack(target) {
         dmg *= 2.0; // 摩訶: 賽銭フィーバー中使用時の攻撃力100%増加
     }
 
-    const baseAngle = Math.atan2(target.y - player.y, target.x - player.x), count = player.stats.projectileCount, range = 110 * player.stats.areaScale, arc = Math.PI * 0.8;
+    const baseAngle = Math.atan2(target.y - player.y, target.x - player.x), count = getAttackProjectileCount(), range = 110 * player.stats.areaScale, arc = Math.PI * 0.8;
     for (let c = 0; c < count; c++) {
         const angle = baseAngle + (count > 1 ? (c - (count - 1) / 2) * 0.32 : 0);
         slashEffects.push({ x: player.x, y: player.y, radius: range, startAngle: angle - arc / 2, endAngle: angle + arc / 2, isFullCircle: false, life: 0.22, maxLife: 0.22, color: '#34d399' });
@@ -2980,7 +3103,7 @@ function performSutraAttack(target) {
                 let diff = Math.abs(Math.atan2(e.y - player.y, e.x - player.x) - angle);
                 if (diff > Math.PI) diff = Math.PI * 2 - diff;
                 if (diff <= arc / 2 + 0.25) {
-                    const isCrit = Math.random() < player.stats.critRate, finalDmg = (isCrit ? dmg * getEffectiveCritDamage() : dmg * player.stats.nonCritDamageMult) * calculateDamageMult(e, true);
+                    const isCrit = Math.random() < player.stats.critRate, finalDmg = (isCrit ? dmg * getEffectiveCritDamage() : dmg * player.stats.nonCritDamageMult) * calculateDamageMult(e, true) * getBoneBrushDamageMultiplier();
                     e.hp -= finalDmg; checkSkadiIcicle(e); spawnDamageText(e.x, e.y - 10, Math.floor(finalDmg), isCrit, '#6ee7b7');
                     if (ws.saisenTimer > 0 && (e.saisenDropCount || 0) < 1) { // 1体の敵につき1回までに制限
                         e.saisenDropCount = (e.saisenDropCount || 0) + 1;
@@ -2997,7 +3120,7 @@ function performSutraAttack(target) {
         slashEffects.push({ isLine: true, isBeam: true, x1: player.x, y1: player.y, x2: bx2, y2: by2, life: 0.24, maxLife: 0.24 });
         enemyGrid.findNearby((player.x + bx2) * 0.5, (player.y + by2) * 0.5, beamLen * 0.5 + 40).forEach(e => {
             if (!e.isEnemyProj && distToSegment(e.x, e.y, player.x, player.y, bx2, by2) <= e.radius + 14 * player.stats.areaScale) {
-                const isCrit = Math.random() < player.stats.critRate, beamDmg = (isCrit ? dmg * getEffectiveCritDamage() : dmg * player.stats.nonCritDamageMult) * 0.85 * calculateDamageMult(e, false);
+                const isCrit = Math.random() < player.stats.critRate, beamDmg = (isCrit ? dmg * getEffectiveCritDamage() : dmg * player.stats.nonCritDamageMult) * 0.85 * calculateDamageMult(e, false) * getBoneBrushDamageMultiplier();
                 e.hp -= beamDmg; checkSkadiIcicle(e); spawnDamageText(e.x, e.y - 14, Math.floor(beamDmg), isCrit, '#34d399');
                 if (player.stats.explosionRadius > 0) triggerExplosion(e.x, e.y, player.stats.explosionRadius, beamDmg * 0.4);
             }
@@ -3021,9 +3144,10 @@ function fireOmniBeams(beamCount) {
 
 function triggerReigan() {
     if (!player || player.stats.reiganCount <= 0) return;
-    for (let i = 0; i < player.stats.reiganCount; i++) {
+    const projectileCount = player.stats.reiganCount + (hasBoneBrushReward() ? 1 : 0);
+    for (let i = 0; i < projectileCount; i++) {
         const angle = Math.random() * Math.PI * 2, speed = 350 + Math.random() * 50, dmg = player.stats.damage * 0.8 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0);
-        projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius: 9 * player.stats.areaScale, damage: dmg, color: '#38bdf8', life: 1.8, pierce: 1, hitEnemies: new Set(), isReigan: true });
+        projectiles.push({ x: player.x, y: player.y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius: 9 * player.stats.areaScale, damage: dmg, color: '#38bdf8', life: 1.8, pierce: 1, hitEnemies: new Set(), isReigan: true, boneBrushDamageMult: getBoneBrushDamageMultiplier() });
     }
 }
 
@@ -3163,32 +3287,39 @@ function gainXp(amount) {
     if (player.bossUpgrades && player.bossUpgrades.boundary) {
         player.boundaryBuffs.push(3.0);
         if (Math.random() < 0.5) {
-            const angle = Math.random() * Math.PI * 2;
-            const speed = 350 + Math.random() * 50;
-            const dmg = getEffectiveBaseDamage() * 0.8 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
-            projectiles.push({
-                x: player.x, y: player.y,
-                vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-                radius: 9 * player.stats.areaScale,
-                damage: dmg, color: '#38bdf8', life: 1.8, pierce: 1,
-                hitEnemies: new Set(), isReigan: true
-            });
+            const projectileCount = hasBoneBrushReward() ? 2 : 1;
+            for (let shot = 0; shot < projectileCount; shot++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 350 + Math.random() * 50;
+                const dmg = getEffectiveBaseDamage() * 0.8 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
+                projectiles.push({
+                    x: player.x, y: player.y,
+                    vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+                    radius: 9 * player.stats.areaScale,
+                    damage: dmg, color: '#38bdf8', life: 1.8, pierce: 1,
+                    hitEnemies: new Set(), isReigan: true
+                });
+            }
         }
     }
 }
 
-function checkSkadiIcicle(e) {
+function checkSkadiIcicle(e, boneBrushDamageMult = getBoneBrushDamageMultiplier()) {
     if (!player || !player.bossUpgrades || !player.bossUpgrades.skadi || !e || e.isEnemyProj || e.skadiHitOnce || e.hp <= 0) return;
     e.skadiHitOnce = true;
-    const icicleDmg = player.stats.damage * 2.0 * (player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false);
-    e.hp -= icicleDmg;
+    const icicleDmg = player.stats.damage * 2.0 * (player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false) * boneBrushDamageMult;
+    const icicleCopies = hasBoneBrushReward() ? 2 : 1;
+    for (let copy = 0; copy < icicleCopies; copy++) {
+        if (e.hp <= 0) break;
+        e.hp -= icicleDmg;
+        spawnDamageText(e.x, e.y - 18 - copy * 12, Math.floor(icicleDmg), true, '#38bdf8');
+        slashEffects.push({
+            x: e.x, y: e.y, radius: e.radius + 18 + copy * 5,
+            startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true,
+            life: 0.25, maxLife: 0.25, color: 'rgba(56, 189, 248, 0.55)'
+        });
+    }
     e.freezeTimer = Math.max(e.freezeTimer || 0, 1.0);
-    spawnDamageText(e.x, e.y - 18, Math.floor(icicleDmg), true, '#38bdf8');
-    slashEffects.push({
-        x: e.x, y: e.y, radius: e.radius + 18,
-        startAngle: 0, endAngle: Math.PI * 2, isFullCircle: true,
-        life: 0.25, maxLife: 0.25, color: 'rgba(56, 189, 248, 0.55)'
-    });
     for (let p = 0; p < 8; p++) particles.push(createParticle(e.x, e.y, '#67e8f9', 1.2));
 }
 
@@ -3209,7 +3340,7 @@ function spawnWildHunts() {
     if (!player) return;
     const type = Math.random() < 0.5 ? 'black' : 'white';
     const debuffedCount = enemies.filter(e => !e.isEnemyProj && e.hp > 0 && ((e.dustDebuffTimer > 0) || ((e.atkDebuffMult || 1.0) < 1.0))).length;
-    const totalCount = 3 + Math.min(4, debuffedCount);
+    const totalCount = 3 + Math.min(4, debuffedCount) + (hasBoneBrushReward() ? 1 : 0);
     for (let i = 0; i < totalCount; i++) {
         const ang = (Math.PI * 2 / totalCount) * i + Math.random() * 0.4;
         spawnSingleWildHunt(
@@ -3232,29 +3363,33 @@ function triggerMutouSlash(target) {
     const cy = player.y + Math.sin(aimAng) * frontDist;
     const perpAng = aimAng + Math.PI / 2;
     const halfLen = 190 * player.stats.areaScale;
-    const x1 = cx - Math.cos(perpAng) * halfLen;
-    const y1 = cy - Math.sin(perpAng) * halfLen;
-    const x2 = cx + Math.cos(perpAng) * halfLen;
-    const y2 = cy + Math.sin(perpAng) * halfLen;
-
-    slashEffects.push({
-        isLine: true, isThinSlash: true, isCritSlash: true,
-        x1: x1, y1: y1, x2: x2, y2: y2,
-        life: 0.35, maxLife: 0.35, color: '#f472b6'
-    });
-
+    const slashCopies = hasBoneBrushReward() ? 2 : 1;
     const slashDmg = getEffectiveBaseDamage() * 0.8 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
-    
-    enemyGrid.findNearby(cx, cy, halfLen + 40).forEach(e => {
-        if (e.isEnemyProj || e.hp <= 0) return;
-        if (distToSegment(e.x, e.y, x1, y1, x2, y2) <= e.radius + 16 * player.stats.areaScale) {
-            const isCrit = Math.random() < player.stats.critRate;
-            const dmg = slashDmg * (isCrit ? getEffectiveCritDamage() : 1.0) * calculateDamageMult(e, true);
-            e.hp -= dmg;
-            checkSkadiIcicle(e);
-            spawnDamageText(e.x, e.y - 12, Math.floor(dmg), isCrit, '#f472b6');
-        }
-    });
+
+    for (let copy = 0; copy < slashCopies; copy++) {
+        const offset = (copy - (slashCopies - 1) / 2) * 12 * player.stats.areaScale;
+        const x1 = cx - Math.cos(perpAng) * halfLen + Math.cos(aimAng) * offset;
+        const y1 = cy - Math.sin(perpAng) * halfLen + Math.sin(aimAng) * offset;
+        const x2 = cx + Math.cos(perpAng) * halfLen + Math.cos(aimAng) * offset;
+        const y2 = cy + Math.sin(perpAng) * halfLen + Math.sin(aimAng) * offset;
+
+        slashEffects.push({
+            isLine: true, isThinSlash: true, isCritSlash: true,
+            x1, y1, x2, y2,
+            life: 0.35, maxLife: 0.35, color: '#f472b6'
+        });
+
+        enemyGrid.findNearby(cx, cy, halfLen + 40).forEach(e => {
+            if (e.isEnemyProj || e.hp <= 0) return;
+            if (distToSegment(e.x, e.y, x1, y1, x2, y2) <= e.radius + 16 * player.stats.areaScale) {
+                const isCrit = Math.random() < player.stats.critRate;
+                const dmg = slashDmg * (isCrit ? getEffectiveCritDamage() : 1.0) * calculateDamageMult(e, true) * getBoneBrushDamageMultiplier();
+                e.hp -= dmg;
+                checkSkadiIcicle(e);
+                spawnDamageText(e.x, e.y - 12 - copy * 10, Math.floor(dmg), isCrit, '#f472b6');
+            }
+        });
+    }
 }
 
 function triggerMutouMansen() {
@@ -3315,9 +3450,9 @@ function triggerMutouMansen() {
 }
 
 function grantBossDefeatReward(boss) {
-    if (!player || !player.bossUpgrades || !boss || !boss.bossId) return;
+    if (!player || !player.bossUpgrades || !boss || !boss.bossId) return false;
     const bu = player.bossUpgrades;
-    if (Object.values(bu).some(v => v)) return;
+    if (Object.values(bu).some(v => v)) return false;
     const muramasaNote = player.weaponType === 'muramasa'
         ? ' スキル3秒長押しで「居合-無刀万閃」発動(前方4本斬撃で画面断層ズレ＆的中全対象に400%確定会心)'
         : '';
@@ -3385,11 +3520,20 @@ function grantBossDefeatReward(boss) {
             colorClass: 'text-pink-400',
             hexColor: '#f472b6',
             apply: () => { bu.tornwork = true; }
+        },
+        oldghoul: {
+            key: 'boneBrush',
+            name: '剥ぎ取られた骨筆',
+            desc: '老年の餓鬼討伐限定。攻撃力+20%。強化で追加発動する攻撃をさらに1つ追加。通常攻撃の遠距離攻撃数＋近接攻撃数に応じて、その攻撃の与ダメージ+(合計数×10%)、HPを合計数×2回復。合計数6以上で中距離の円形近接攻撃(攻撃力×合計数×10%)を追加。',
+            colorClass: 'text-stone-200',
+            hexColor: '#d6c6a1',
+            apply: () => { bu.boneBrush = true; player.stats.damage *= 1.2; }
         }
     };
 
     const reward = rewardMap[boss.bossId];
-    if (!reward || bu[reward.key]) return;
+    // 報酬未設定のボスは報酬権を消費しない（後日報酬を設定できる）。
+    if (!reward || bu[reward.key]) return false;
 
     // 強化を即座に適用し、獲得済み強化一覧へ登録
     reward.apply();
@@ -3462,15 +3606,20 @@ function grantBossDefeatReward(boss) {
     bossRewardBannerTimeout = setTimeout(() => {
         banner.classList.add('hidden');
     }, 4600);
+    return true;
 }
 
 function checkGoldInSand(e) {
     if (player && player.weaponType === 'harpe' && player.weaponState.hasGoldInSand && e && e.dustDebuffTimer > 0) {
         if (Math.random() < 0.10) {
-            const goldDmg = e.maxHp * 0.15 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0);
-            e.hp -= goldDmg;
+            const goldDmg = e.maxHp * 0.15 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0) * getBoneBrushDamageMultiplier();
+            const goldCopies = hasBoneBrushReward() ? 2 : 1;
+            for (let copy = 0; copy < goldCopies; copy++) {
+                if (e.hp <= 0) break;
+                e.hp -= goldDmg;
+                spawnDamageText(e.x, e.y - 22 - copy * 12, `砂中之金 ${Math.floor(goldDmg)}`, true, '#fbbf24');
+            }
             e.dustDebuffTimer = 0;
-            spawnDamageText(e.x, e.y - 22, `砂中之金 ${Math.floor(goldDmg)}`, true, '#fbbf24');
             for (let p = 0; p < 10; p++) particles.push(createParticle(e.x, e.y, '#facc15', 1.4));
         }
     }
@@ -3575,7 +3724,8 @@ const BOSS_TEMPLATES = [
     { id: 'valkyrie', name: '【雷鳴の機神】ヴァルキリー', hint: '瞬雷ワープ ＆ 連続落雷エリアに警戒せよ！', color: '#ca8a04', strokeColor: '#fef08a', barGradient: 'from-yellow-500 to-cyan-300', radius: 40, speed: 92, hpMult: 1.3 },
     { id: 'ouroboros', name: '【終焉の虚無竜】ウロボロス', hint: '安全地帯リング爆発 ＆ 虚無追尾弾に警戒せよ！', color: '#18181b', strokeColor: '#f43f5e', barGradient: 'from-rose-700 via-purple-700 to-amber-400', radius: 50, speed: 78, hpMult: 1.5 },
     { id: 'kenki', name: '【修羅の剣鬼】アシュラ', hint: '神速の抜刀突進 ＆ 広範囲の円舞斬に警戒せよ！', color: '#831843', strokeColor: '#f472b6', barGradient: 'from-pink-800 to-rose-400', radius: 42, speed: 88, hpMult: 1.3 },
-    { id: 'arachne', name: '【絡新婦】アラクネ', hint: '猛毒の糸と拘束罠に警戒せよ！', color: '#9d174d', strokeColor: '#f472b6', barGradient: 'from-pink-700 to-purple-500', radius: 45, speed: 75, hpMult: 1.2 }
+    { id: 'arachne', name: '【絡新婦】アラクネ', hint: '猛毒の糸と拘束罠に警戒せよ！', color: '#9d174d', strokeColor: '#f472b6', barGradient: 'from-pink-700 to-purple-500', radius: 45, speed: 75, hpMult: 1.2 },
+    { id: 'oldghoul', name: '老年の餓鬼', hint: '飢餓の吐息 ＆ 飢餓の腐食 ＆ 老躯の咀嚼に警戒せよ！', color: '#57523b', strokeColor: '#c7b77b', barGradient: 'from-stone-700 via-amber-800 to-lime-300', radius: 48, speed: 56, hpMult: 1.35 }
 ];
 
 function spawnBoss() {
@@ -3628,6 +3778,13 @@ function spawnBoss() {
         telegraphOffsetY: 0, dashVx: 0, dashVy: 0, dashTrailTimer: 0, isEnhancedDash: false, spinAngle: 0, gravityActive: false, dustDebuffTimer: 0, burnTimer: 0, burnTickTimer: 0,
         ittoDamageTaken: tpl.id === 'kenki' ? 0.20 : 0, ittoDamageDealt: 0
     };
+    if (tpl.id === 'oldghoul') {
+        newBoss.gimmickTimer = 2.8;
+        newBoss.secondaryTimer = 4.6;
+        newBoss.tertiaryTimer = 7.2;
+        newBoss.facingAngle = 0;
+        newBoss.ghoulBiteAngle = 0;
+    }
     enemies.push(newBoss);
 
     // コキュートス出現時スキル「氷柱」：すべての雑魚敵を消去し、50%の確率で攻撃予測→氷柱(1.3倍ダメージ、2秒後に霜のあと生成)
@@ -3894,13 +4051,14 @@ function update(dt) {
         const orbitR = 95 * player.stats.areaScale;
         const circleR = 26 * player.stats.areaScale;
         const rahatDmg = player.stats.damage * 0.5 * (player.bossUpgrades.tornwork ? 3.0 : 1.0);
-        for (let m = 0; m < 4; m++) {
-            const ang = rahatOrbitAngle + (Math.PI / 2) * m;
+        const rahatCircleCount = hasBoneBrushReward() ? 5 : 4;
+        for (let m = 0; m < rahatCircleCount; m++) {
+            const ang = rahatOrbitAngle + (Math.PI * 2 / rahatCircleCount) * m;
             const mx = player.x + Math.cos(ang) * orbitR;
             const my = player.y + Math.sin(ang) * orbitR;
             enemyGrid.findNearby(mx, my, circleR + 40).forEach(e => {
                 if (e.isEnemyProj || e.hp <= 0) return;
-                if (!e.rahatCooldowns) e.rahatCooldowns = [0, 0, 0, 0];
+                if (!e.rahatCooldowns) e.rahatCooldowns = [0, 0, 0, 0, 0];
                 if (e.rahatCooldowns[m] > 0) return;
                 if (Math.hypot(e.x - mx, e.y - my) <= circleR + e.radius) {
                     e.rahatCooldowns[m] = 0.45;
@@ -4168,6 +4326,9 @@ function update(dt) {
     if (ws.attackTimer <= 0 && !isChargingMutouMansen) {
         const nearest = (player.weaponType === 'gun') ? getGunTarget() : getNearestEnemy();
         if (nearest) {
+            const boneBrushAttackCount = hasBoneBrushReward() ? getBoneBrushNormalAttackCount(nearest) : 0;
+            player.currentBoneBrushAttackCount = boneBrushAttackCount;
+            player.currentBoneBrushDamageMult = hasBoneBrushReward() ? (1 + boneBrushAttackCount * 0.10) : 1.0;
             if (player.bossUpgrades && player.bossUpgrades.skadi) {
                 player.currentAttackChargeBonus = Math.floor(player.nonAttackTimer / 0.1) * 0.10;
             } else {
@@ -4177,7 +4338,7 @@ function update(dt) {
             if (player.weaponType === 'sword') { performMeleeAttack(nearest, 'sword'); ws.attackTimer = 1 / effectiveRate; didAttack = true; }
             else if (player.weaponType === 'gun') {
                 if (ws.reloadTimer <= 0) {
-                    const count = player.stats.projectileCount;
+                    const count = getAttackProjectileCount();
                     for (let c = 0; c < count; c++) fireProjectile(nearest, '#3b82f6', false, count > 1 ? (c - (count - 1) / 2) * 0.14 : 0);
                     if (ws.infiniteAmmoTimer <= 0) {
                         ws.shotsFired++;
@@ -4190,7 +4351,7 @@ function update(dt) {
                 }
             } else if (player.weaponType === 'hagoromo') {
                 if (ws.reloadTimer <= 0) {
-                    const count = player.stats.projectileCount;
+                    const count = getAttackProjectileCount();
                     for (let c = 0; c < count; c++) fireProjectile(nearest, '#cbd5e1', false, count > 1 ? (c - (count - 1) / 2) * 0.14 : 0);
                     ws.shotsFired++;
                     if (ws.shotsFired >= ws.maxShots) { 
@@ -4210,8 +4371,16 @@ function update(dt) {
                 player.nonAttackTimer = 0;
                 triggerMutouSlash(nearest);
                 triggerReigan();
+                if (hasBoneBrushReward() && boneBrushAttackCount > 0) {
+                    const rawHeal = boneBrushAttackCount * 2;
+                    const healed = healPlayer(rawHeal);
+                    if (healed > 0) spawnDamageText(player.x, player.y - 42, `骨筆 HP +${healed}`, false, '#d6c6a1');
+                    if (boneBrushAttackCount >= 6) triggerBoneBrushThresholdAttack(boneBrushAttackCount);
+                }
                 player.currentAttackChargeBonus = 0;
             }
+            player.currentBoneBrushAttackCount = 0;
+            player.currentBoneBrushDamageMult = 1.0;
         }
     }
 
@@ -4221,7 +4390,7 @@ function update(dt) {
             fz.tickTimer = 0.4;
             enemyGrid.findNearby(fz.x, fz.y, fz.radius + 40).forEach(e => {
                 if (!e.isEnemyProj && Math.hypot(e.x - fz.x, e.y - fz.y) <= fz.radius + e.radius) {
-                    e.hp -= player.stats.damage * 0.35 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false);
+                    e.hp -= player.stats.damage * 0.35 * (player.bossUpgrades && player.bossUpgrades.tornwork ? 3.0 : 1.0) * calculateDamageMult(e, false) * (fz.boneBrushDamageMult || 1.0);
                     if (player.weaponType === 'sword' && ws.surtr < 100) ws.surtr = Math.min(100, ws.surtr + 2);
                     if (player.weaponType === 'sword' && ws.hasSurtr) e.burnTimer = 3.0;
                 }
@@ -4311,6 +4480,7 @@ function update(dt) {
                     else finalDmg *= player.stats.nonCritDamageMult;
                 }
                 finalDmg += extraDmg;
+                finalDmg *= (p.boneBrushDamageMult || 1.0);
 
                 e.hp -= finalDmg;
                 if (p.isMagicGoldProj || p.isMagicGateUpgradeProj) grantMagicGoldenOnHit();
@@ -4322,7 +4492,7 @@ function update(dt) {
                     spawnDamageText(player.x, player.y - 35, '立ち眩み!', true, '#818cf8');
                 }
 
-                checkSkadiIcicle(e);
+                checkSkadiIcicle(e, p.boneBrushDamageMult || 1.0);
                 spawnDamageText(e.x, e.y - 10, Math.floor(finalDmg), isCrit, p.isWildHuntProj ? '#e2e8f0' : null);
 
                 if (p.isSlashWave) {
@@ -4534,7 +4704,7 @@ function update(dt) {
             if (e.invulnTextCd > 0) e.invulnTextCd -= dt;
         }
         if (e.rahatCooldowns) {
-            for (let m = 0; m < 4; m++) {
+            for (let m = 0; m < e.rahatCooldowns.length; m++) {
                 if (e.rahatCooldowns[m] > 0) e.rahatCooldowns[m] = Math.max(0, e.rahatCooldowns[m] - dt);
             }
         }
@@ -4578,22 +4748,29 @@ function update(dt) {
                 const isRangedEnemy = ['archer', 'caster', 'priest'].includes(e.enemyType);
                 const whType = isRangedEnemy ? 'white' : 'black';
                 const spawnAng = Math.atan2(e.y - player.y, e.x - player.x);
-                spawnSingleWildHunt(
-                    whType,
-                    whType === 'white' ? player.x + Math.cos(spawnAng) * 60 : e.x,
-                    whType === 'white' ? player.y + Math.sin(spawnAng) * 60 : e.y,
-                    0,
-                    spawnAng
-                );
+                const wildSpawnCount = hasBoneBrushReward() ? 2 : 1;
+                for (let wildCopy = 0; wildCopy < wildSpawnCount; wildCopy++) {
+                    const offsetAng = spawnAng + (wildCopy === 0 ? 0 : 0.18);
+                    spawnSingleWildHunt(
+                        whType,
+                        whType === 'white' ? player.x + Math.cos(offsetAng) * 60 : e.x + Math.cos(offsetAng) * wildCopy * 14,
+                        whType === 'white' ? player.y + Math.sin(offsetAng) * 60 : e.y + Math.sin(offsetAng) * wildCopy * 14,
+                        0,
+                        offsetAng
+                    );
+                }
                 for (let p = 0; p < 5; p++) particles.push(createParticle(e.x, e.y, whType === 'black' ? '#c084fc' : '#f8fafc', 1.0));
             }
 
             if (e.isBoss && e.bossId && player.defeatedBosses) {
                 if (player.weaponType === 'magegloves' && player.statusManager) player.statusManager.remove('黄金');
                 const isFirstBoss = player.defeatedBosses.size === 0;
-                player.defeatedBosses.add(e.bossId);
                 if (isFirstBoss) {
-                    grantBossDefeatReward(e);
+                    const rewardGranted = grantBossDefeatReward(e);
+                    // 討伐報酬がまだ定義されていないボスは、初回報酬の権利を消費しない。
+                    if (rewardGranted) player.defeatedBosses.add(e.bossId);
+                } else {
+                    player.defeatedBosses.add(e.bossId);
                 }
             }
 
@@ -5555,6 +5732,159 @@ function update(dt) {
                         });
                     });
                 }
+            } else if (e.bossId === 'oldghoul') {
+                e.tertiaryTimer = (e.tertiaryTimer !== undefined ? e.tertiaryTimer : 7.2) - dt;
+                e.facingAngle = Math.atan2(player.y - e.y, player.x - e.x);
+                const enraged = e.hp <= e.maxHp * 0.40;
+
+                if (e.actionState === 'ghoul_bite_prep') {
+                    skipDefaultMove = true;
+                    e.stateTimer -= dt;
+                    const pull = 1 - Math.max(0, e.stateTimer / (e.ghoulBiteWarn || 0.9));
+                    e.telegraphOffsetX = -Math.cos(e.ghoulBiteAngle) * 10 * Math.sin(pull * Math.PI * 0.5);
+                    e.telegraphOffsetY = -Math.sin(e.ghoulBiteAngle) * 10 * Math.sin(pull * Math.PI * 0.5);
+                    if (e.stateTimer <= 0) {
+                        e.actionState = 'chase';
+                        e.telegraphOffsetX = 0;
+                        e.telegraphOffsetY = 0;
+                        const biteRange = enraged ? 285 : 245;
+                        const biteHalfAngle = enraged ? 0.78 : 0.66;
+                        const biteDamage = e.damage * (enraged ? 1.9 : 1.65);
+                        const dx = player.x - e.x;
+                        const dy = player.y - e.y;
+                        const dist = Math.hypot(dx, dy);
+                        let diff = Math.atan2(dy, dx) - e.ghoulBiteAngle;
+                        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+                        slashEffects.push({
+                            x: e.x, y: e.y, radius: biteRange,
+                            startAngle: e.ghoulBiteAngle - biteHalfAngle,
+                            endAngle: e.ghoulBiteAngle + biteHalfAngle,
+                            isFullCircle: false, life: 0.28, maxLife: 0.28,
+                            color: 'rgba(190, 177, 115, 0.68)'
+                        });
+                        spawnDamageText(e.x, e.y - 54, enraged ? '老躯・暴食!!' : '老躯の咀嚼!!', true, '#d6c88e');
+                        if (dist <= biteRange + player.radius && Math.abs(diff) <= biteHalfAngle) {
+                            damagePlayer(biteDamage, e);
+                        }
+                        for (let p = 0; p < 18; p++) {
+                            const a = e.ghoulBiteAngle + (Math.random() - 0.5) * biteHalfAngle * 2;
+                            const r = 25 + Math.random() * biteRange;
+                            particles.push({
+                                x: e.x + Math.cos(a) * r, y: e.y + Math.sin(a) * r,
+                                vx: Math.cos(a) * (25 + Math.random() * 45),
+                                vy: Math.sin(a) * (25 + Math.random() * 45),
+                                life: 0.22 + Math.random() * 0.14, maxLife: 0.36,
+                                color: p % 2 ? '#c7b77b' : '#78734f', size: 2 + Math.random() * 2
+                            });
+                        }
+                    }
+                } else if (e.actionState === 'chase') {
+                    // 飢餓の吐息：予告線のあと、狙った方向へ複数の骨片弾を扇状に吐き出す。
+                    if (e.gimmickTimer <= 0) {
+                        e.gimmickTimer = enraged ? 3.6 : 4.4;
+                        const warnTime = 0.72;
+                        const baseAng = Math.atan2(player.y - e.y, player.x - e.x);
+                        const bossRef = e;
+                        e.telegraphType = 'charge_spread';
+                        e.telegraphTimer = warnTime;
+                        e.telegraphMax = warnTime;
+                        e.telegraphColor = '#c7b77b';
+                        e.telegraphAngle = baseAng;
+                        const volleyCount = enraged ? 7 : 5;
+                        for (let k = -2; k <= 2; k++) {
+                            const warningAngle = baseAng + k * 0.19;
+                            hazardZones.push({
+                                type: 'line_telegraph', ownerBoss: e, followBoss: true,
+                                angle: warningAngle, length: 340,
+                                x1: e.x, y1: e.y,
+                                x2: e.x + Math.cos(warningAngle) * 340,
+                                y2: e.y + Math.sin(warningAngle) * 340,
+                                width: 11, color: 'rgba(199, 183, 123, 0.22)',
+                                borderColor: '#d6c88e', showArrow: true,
+                                life: warnTime, maxLife: warnTime,
+                                onTrigger: k === 0 ? () => {
+                                    if (bossRef.hp <= 0) return;
+                                    const count = enraged ? 7 : 5;
+                                    for (let j = 0; j < count; j++) {
+                                        const offset = (j - (count - 1) / 2) * (enraged ? 0.17 : 0.22);
+                                        const shotAngle = baseAng + offset;
+                                        enemies.push({
+                                            x: bossRef.x + Math.cos(shotAngle) * (bossRef.radius + 8),
+                                            y: bossRef.y + Math.sin(shotAngle) * (bossRef.radius + 8),
+                                            vx: Math.cos(shotAngle) * (enraged ? 285 : 255),
+                                            vy: Math.sin(shotAngle) * (enraged ? 285 : 255),
+                                            radius: 9, damage: bossRef.damage * (enraged ? 0.92 : 0.82),
+                                            life: 3.0, projColor: '#b8aa78',
+                                            isEnemyProj: true, owner: bossRef, isGhoulBone: true
+                                        });
+                                    }
+                                    spawnDamageText(bossRef.x, bossRef.y - 46, '飢餓の吐息!!', true, '#d6c88e');
+                                } : null
+                            });
+                        }
+                    }
+
+                    // 飢餓の腐食：プレイヤーの現在位置付近に複数の着弾予告を出し、時間差で爆ぜる。
+                    if (e.secondaryTimer <= 0) {
+                        e.secondaryTimer = enraged ? 6.0 : 7.2;
+                        const warnTime = 1.05;
+                        const bossRef = e;
+                        const targetPositions = [{ x: player.x, y: player.y }];
+                        const extraCount = enraged ? 3 : 2;
+                        for (let k = 0; k < extraCount; k++) {
+                            const a = Math.random() * Math.PI * 2;
+                            const d = 90 + Math.random() * 110;
+                            targetPositions.push({
+                                x: player.x + Math.cos(a) * d,
+                                y: player.y + Math.sin(a) * d
+                            });
+                        }
+                        e.telegraphType = 'charge_nova';
+                        e.telegraphTimer = warnTime;
+                        e.telegraphMax = warnTime;
+                        e.telegraphColor = '#a3a078';
+                        spawnDamageText(e.x, e.y - 48, '飢餓の腐食...', false, '#d6c88e');
+                        targetPositions.forEach((pos, index) => {
+                            const radius = enraged ? 72 : 64;
+                            hazardZones.push({
+                                type: 'circle_telegraph', ownerBoss: e,
+                                x: pos.x, y: pos.y, radius,
+                                color: 'rgba(120, 113, 67, 0.30)',
+                                borderColor: '#c7b77b',
+                                life: warnTime + index * 0.12,
+                                maxLife: warnTime + index * 0.12,
+                                onTrigger: () => {
+                                    if (bossRef.hp <= 0) return;
+                                    slashEffects.push({
+                                        x: pos.x, y: pos.y, radius,
+                                        startAngle: 0, endAngle: Math.PI * 2,
+                                        isFullCircle: true, life: 0.24, maxLife: 0.24,
+                                        color: 'rgba(163, 152, 92, 0.62)'
+                                    });
+                                    for (let p = 0; p < 10; p++) particles.push(createParticle(pos.x, pos.y, '#c7b77b', 0.9));
+                                    if (Math.hypot(player.x - pos.x, player.y - pos.y) <= radius + player.radius) {
+                                        damagePlayer(bossRef.damage * (enraged ? 1.35 : 1.15), bossRef);
+                                    }
+                                }
+                            });
+                        });
+                    }
+
+                    // 老躯の咀嚼：前方の広い扇形を噛み砕く。予兆中は移動を止める。
+                    if (e.tertiaryTimer <= 0) {
+                        e.tertiaryTimer = enraged ? 8.4 : 10.0;
+                        e.actionState = 'ghoul_bite_prep';
+                        e.stateTimer = enraged ? 0.78 : 0.95;
+                        e.ghoulBiteWarn = e.stateTimer;
+                        e.ghoulBiteAngle = Math.atan2(player.y - e.y, player.x - e.x);
+                        e.telegraphType = 'charge_spread';
+                        e.telegraphTimer = e.stateTimer;
+                        e.telegraphMax = e.stateTimer;
+                        e.telegraphColor = '#e0d4a4';
+                        spawnDamageText(e.x, e.y - 48, '老躯が口を開く...', true, '#d6c88e');
+                        skipDefaultMove = true;
+                    }
+                }
             }
         }
         if (!skipDefaultMove && !(e.freezeTimer > 0)) {
@@ -6286,6 +6616,85 @@ function draw() {
                 }
             }
 
+            // 老年の餓鬼：痩せ衰えた背中、落ち窪んだ目、裂けた口を持つ餓鬼の面。
+            if (e.bossId === 'oldghoul') {
+                ctx.save();
+                ctx.rotate(e.facingAngle || 0);
+                // 背を丸めた胴体と突き出た肩
+                ctx.beginPath();
+                ctx.ellipse(-5, 2, 27, 32, -0.18, 0, Math.PI * 2);
+                ctx.fillStyle = '#716a4a';
+                ctx.fill();
+                ctx.strokeStyle = '#c7b77b';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.ellipse(10, 0, 18, 23, 0.12, 0, Math.PI * 2);
+                ctx.fillStyle = '#8b8054';
+                ctx.fill();
+                ctx.strokeStyle = '#d6c88e';
+                ctx.stroke();
+                // 落ち窪んだ目
+                for (const eyeY of [-8, 8]) {
+                    ctx.beginPath();
+                    ctx.ellipse(17, eyeY, 5.8, 4.2, 0, 0, Math.PI * 2);
+                    ctx.fillStyle = '#28271d';
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(18.5, eyeY, 2.5, 0, Math.PI * 2);
+                    ctx.fillStyle = '#e5d58a';
+                    ctx.shadowColor = '#e5d58a';
+                    ctx.shadowBlur = 7;
+                    ctx.fill();
+                    ctx.shadowBlur = 0;
+                }
+                // 大きく裂けた口と頬の皺
+                ctx.beginPath();
+                ctx.moveTo(19, -2);
+                ctx.quadraticCurveTo(33, 0, 20, 8);
+                ctx.quadraticCurveTo(14, 4, 19, -2);
+                ctx.fillStyle = '#211d17';
+                ctx.fill();
+                ctx.strokeStyle = '#d6c88e';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(10, -15); ctx.lineTo(22, -13);
+                ctx.moveTo(9, 15); ctx.lineTo(22, 13);
+                ctx.moveTo(-22, -7); ctx.lineTo(-9, -3);
+                ctx.moveTo(-22, 7); ctx.lineTo(-9, 3);
+                ctx.strokeStyle = 'rgba(226, 216, 172, 0.75)';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+                // 胸元の浮いた肋骨
+                ctx.beginPath();
+                for (let rib = 0; rib < 3; rib++) {
+                    const y = -10 + rib * 10;
+                    ctx.moveTo(-20, y);
+                    ctx.quadraticCurveTo(-8, y - 6, 1, y);
+                }
+                ctx.strokeStyle = 'rgba(219, 207, 154, 0.8)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                ctx.restore();
+
+                if (e.actionState === 'ghoul_bite_prep') {
+                    ctx.save();
+                    ctx.rotate(e.ghoulBiteAngle || 0);
+                    const warnPulse = 0.18 + 0.12 * Math.sin(gameTime * 18);
+                    ctx.beginPath();
+                    ctx.moveTo(0, 0);
+                    ctx.arc(0, 0, 245, -0.66, 0.66);
+                    ctx.closePath();
+                    ctx.fillStyle = `rgba(214, 200, 142, ${warnPulse})`;
+                    ctx.fill();
+                    ctx.strokeStyle = '#e0d4a4';
+                    ctx.lineWidth = 2.2;
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
+
             // ネクロロード重力吸引エフェクト
             if (e.gravityActive) {
                 ctx.beginPath();
@@ -6403,8 +6812,9 @@ function draw() {
         if (player.bossUpgrades && player.bossUpgrades.rahat) {
             const orbitR = 95 * player.stats.areaScale;
             const circleR = 26 * player.stats.areaScale;
-            for (let m = 0; m < 4; m++) {
-                const ang = rahatOrbitAngle + (Math.PI / 2) * m;
+            const rahatCircleCount = hasBoneBrushReward() ? 5 : 4;
+            for (let m = 0; m < rahatCircleCount; m++) {
+                const ang = rahatOrbitAngle + (Math.PI * 2 / rahatCircleCount) * m;
                 const mx = player.x + Math.cos(ang) * orbitR;
                 const my = player.y + Math.sin(ang) * orbitR;
                 ctx.save();
